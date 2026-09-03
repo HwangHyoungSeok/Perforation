@@ -1,0 +1,50 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+
+<Addin Type="Standard">
+
+	<!--
+    StandardAddInServer.vb의 GuidAttribute와 반드시 동일해야 합니다.
+  -->
+	<ClassId>{60FE0CCA-1C0E-4401-AF13-55949BF972FE}</ClassId>
+
+	<!--
+    Perforation Add-In 전용 ClientId입니다.
+    ClassId와 동일한 GUID를 사용합니다.
+  -->
+	<ClientId>{60FE0CCA-1C0E-4401-AF13-55949BF972FE}</ClientId>
+
+	<!-- Inventor Add-In 관리자에 표시되는 이름 -->
+	<DisplayName>Perforation</DisplayName>
+
+	<!-- Inventor Add-In 관리자에 표시되는 설명 -->
+	<Description>Perforation Inventor Add-In</Description>
+
+	<!--
+    Inventor가 실제로 로드할 로컬 DLL 경로입니다.
+    서버 경로를 작성하면 안 됩니다.
+  -->
+	<Assembly>C:\ProgramData\Autodesk\ApplicationPlugins\PerforationPG\Perforation.dll</Assembly>
+
+	<!--
+    StandardAddInServer의 전체 클래스 이름입니다.
+    Namespace.클래스명 형식으로 작성합니다.
+  -->
+	<FullClassName>Perforation.StandardAddInServer</FullClassName>
+
+	<!-- Inventor 실행 시 Add-In 자동 로드 -->
+	<LoadOnStartUp>1</LoadOnStartUp>
+
+	<!-- Add-In 관리자에서 사용자가 언로드할 수 있음 -->
+	<UserUnloadable>1</UserUnloadable>
+
+	<!-- Add-In 관리자 목록에서 숨기지 않음 -->
+	<Hidden>0</Hidden>
+
+	<!-- Inventor 2026 이상에서 사용 -->
+	<SupportedSoftwareVersionGreaterThan>29..</SupportedSoftwareVersionGreaterThan>
+
+	<DataVersion>1</DataVersion>
+
+	<UserInterfaceVersion>1</UserInterfaceVersion>
+
+</Addin>

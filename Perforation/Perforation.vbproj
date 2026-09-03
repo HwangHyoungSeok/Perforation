@@ -1,0 +1,144 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+	<!-- =========================================================
+       Perforation Inventor 2026 Add-In 기본 설정
+       ========================================================= -->
+	<PropertyGroup>
+
+		<!-- Inventor 2026용 Windows .NET 8 프로젝트 -->
+		<TargetFramework>net8.0-windows</TargetFramework>
+
+		<!-- Inventor 2026은 64비트 프로그램 -->
+		<RuntimeIdentifier>win-x64</RuntimeIdentifier>
+		<PlatformTarget>x64</PlatformTarget>
+
+		<!-- .NET Runtime을 DLL 내부에 포함하지 않음 -->
+		<SelfContained>false</SelfContained>
+
+		<!-- 출력 폴더 뒤에 net8.0-windows 또는 win-x64가 붙지 않도록 설정 -->
+		<AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+		<AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+
+		<!-- Inventor가 불러오는 DLL 프로젝트 -->
+		<OutputType>Library</OutputType>
+
+		<!-- 향후 Perforation 전용 WinForms 사용 -->
+		<UseWindowsForms>true</UseWindowsForms>
+		<ImportWindowsDesktopTargets>true</ImportWindowsDesktopTargets>
+
+		<!-- 필요한 종속 DLL을 출력 폴더에 복사 -->
+		<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+
+		<!-- 최종 출력 DLL 이름: Perforation.dll -->
+		<AssemblyName>Perforation</AssemblyName>
+
+		<!--
+      StandardAddInServer.vb에서 Namespace Perforation을 직접 사용하므로
+      VB RootNamespace는 비워 둔다.
+      그렇지 않으면 Perforation.Perforation으로 중복될 수 있다.
+    -->
+		<RootNamespace></RootNamespace>
+
+		<!-- Inventor가 실제 Add-In을 읽는 로컬 폴더 -->
+		<LocalAddinPath>C:\ProgramData\Autodesk\ApplicationPlugins\PerforationPG</LocalAddinPath>
+
+		<!-- Add-In 배포 서버의 상위 폴더 -->
+		<ServerAddinRoot>\\10.1.90.20\Inventor Addin\Inventor Addin</ServerAddinRoot>
+
+		<!-- Perforation 전용 서버 배포 폴더 -->
+		<ServerAddinPath>$(ServerAddinRoot)\PerforationPG</ServerAddinPath>
+
+	</PropertyGroup>
+
+	<!-- =========================================================
+       Debug 빌드 출력 위치
+       ========================================================= -->
+	<PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+
+		<OutputPath>$(LocalAddinPath)\</OutputPath>
+
+	</PropertyGroup>
+
+	<!-- =========================================================
+       Release 빌드 출력 위치
+       ========================================================= -->
+	<PropertyGroup Condition="'$(Configuration)' == 'Release'">
+
+		<OutputPath>$(LocalAddinPath)\</OutputPath>
+
+	</PropertyGroup>
+	<ItemGroup>
+	  <Content Include="Resources\PMUICON.png" />
+	</ItemGroup>
+	<ItemGroup>
+	  <Reference Include="Autodesk.Inventor.Interop">
+	    <HintPath>..\..\..\..\..\..\Program Files\Autodesk\Inventor 2027\Bin\Public Assemblies\Autodesk.Inventor.Interop.dll</HintPath>
+	  </Reference>
+	</ItemGroup>
+
+	<!-- =========================================================
+       Inventor 2026 API 참조
+       ========================================================= -->
+	<ItemGroup>
+	  <Compile Update="My Project\Resources.Designer.vb">
+	    <DesignTime>True</DesignTime>
+	    <AutoGen>True</AutoGen>
+	    <DependentUpon>Resources.resx</DependentUpon>
+	  </Compile>
+	  <Compile Update="Resource1.Designer.vb">
+	    <DesignTime>True</DesignTime>
+	    <AutoGen>True</AutoGen>
+	    <DependentUpon>Resource1.resx</DependentUpon>
+	  </Compile>
+	</ItemGroup>
+	<ItemGroup>
+	  <EmbeddedResource Update="My Project\Resources.resx">
+	    <CustomToolNamespace>My.Resources</CustomToolNamespace>
+	    <Generator>VbMyResourcesResXFileCodeGenerator</Generator>
+	    <LastGenOutput>Resources.Designer.vb</LastGenOutput>
+	  </EmbeddedResource>
+	  <EmbeddedResource Update="Resource1.resx">
+	    <CustomToolNamespace>My.Resources</CustomToolNamespace>
+	    <Generator>ResXFileCodeGenerator</Generator>
+	    <LastGenOutput>Resource1.Designer.vb</LastGenOutput>
+	  </EmbeddedResource>
+	</ItemGroup>
+
+	<!-- =========================================================
+       .addin 파일을 빌드 출력 폴더로 복사
+       파일은 다음 단계에서 생성한다.
+       ========================================================= -->
+	<ItemGroup>
+
+		<None Update="Autodesk.Perforation.Inventor.addin">
+
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+
+		</None>
+
+	</ItemGroup>
+
+	<!-- =========================================================
+       빌드 완료 후 로컬 출력 파일을 서버로 전송
+       서버가 연결되어 있을 때만 실행한다.
+       ========================================================= -->
+	<Target Name="DeployPerforationToServer" AfterTargets="Build" Condition="Exists('$(ServerAddinRoot)')">
+
+		<!-- 로컬 Add-In 출력 폴더의 모든 파일 검색 -->
+		<ItemGroup>
+
+			<PerforationDeployFiles Include="$(OutputPath)**\*.*" />
+
+		</ItemGroup>
+
+		<!-- 서버에 PerforationPG 폴더가 없으면 생성 -->
+		<MakeDir Directories="$(ServerAddinPath)" />
+
+		<!-- 하위 폴더 구조를 유지하면서 변경된 파일만 복사 -->
+		<Copy SourceFiles="@(PerforationDeployFiles)" DestinationFolder="$(ServerAddinPath)\%(RecursiveDir)" SkipUnchangedFiles="true" />
+
+		<Message Text="[Perforation] 서버 전송 완료: $(ServerAddinPath)" Importance="high" />
+
+	</Target>
+
+</Project>
