@@ -6,7 +6,7 @@
 	<PropertyGroup>
 
 		<!-- Inventor 2026용 Windows .NET 8 프로젝트 -->
-		<TargetFramework>net8.0-windows</TargetFramework>
+		<TargetFramework>net10.0-windows7.0</TargetFramework>
 
 		<!-- Inventor 2026은 64비트 프로그램 -->
 		<RuntimeIdentifier>win-x64</RuntimeIdentifier>
