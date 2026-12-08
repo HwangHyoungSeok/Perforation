@@ -315,233 +315,73 @@ Public Class PerforationForm
     End Class
     Private Shared ReadOnly HOLE_SIZE_RULES As List(Of HoleSizeRule) =
         CreateHoleSizeRules()
-    Private Enum PerforationDiagnosticMode
-        Off = 0
-        Performance = 1
-        Detailed = 2
-    End Enum
-    Private Const PERFORATION_LOG_MODE As PerforationDiagnosticMode =
-        PerforationDiagnosticMode.Detailed
     Private Const OPTIMIZE_TOP_BEFORE_ANALYSIS As Boolean = True
     Private Const OPTIMIZE_TOP_AFTER_RESTORE As Boolean = True
     Private Const OPTIMIZE_BODY_AFTER_RESTORE As Boolean = True
-    Private m_perforationLogWriter As IO.StreamWriter = Nothing
-    Private m_perforationLogPath As String = String.Empty
-    Private ReadOnly m_loggedPerforationOccurrences As New HashSet(Of String)(
-        StringComparer.OrdinalIgnoreCase)
-    Private m_perfLastTick As Long = 0
-    Private Sub MarkPerforationPerformance(stage As String)
-        If PERFORATION_LOG_MODE = PerforationDiagnosticMode.Off OrElse
-           m_perforationLogWriter Is Nothing Then
+    Private Const ENABLE_PERFORATION_DIAGNOSTIC As Boolean = False
+    Private m_perforationDiagnostic As StringBuilder = Nothing
+    Private m_diagnosticFilteredCount As Integer = 0
+    Private Sub AddPerforationDiagnostic(message As String)
+        If Not ENABLE_PERFORATION_DIAGNOSTIC OrElse
+           m_perforationDiagnostic Is Nothing Then
             Return
         End If
-        Dim currentTick As Long =
-            System.Diagnostics.Stopwatch.GetTimestamp()
-        Dim elapsedMs As Double = 0.0
-        If m_perfLastTick <> 0 Then
-            elapsedMs =
-                CDbl(currentTick - m_perfLastTick) * 1000.0 /
-                System.Diagnostics.Stopwatch.Frequency
-        End If
-        m_perfLastTick = currentTick
-        WritePerforationDiagnostic(
-            "PERF | " & stage &
-            " | DeltaMs=" &
-            elapsedMs.ToString(
-                "0.0",
-                Globalization.CultureInfo.InvariantCulture))
-    End Sub
-    Private Sub BeginPerforationDiagnostic(
-        AssemblyDocument As AssemblyDocument,
-        selectedBody As ComponentOccurrence
-    )
-        EndPerforationDiagnostic()
-        m_perforationLogPath = String.Empty
-        m_loggedPerforationOccurrences.Clear()
-        If PERFORATION_LOG_MODE = PerforationDiagnosticMode.Off Then
+        If m_perforationDiagnostic.Length >= 500000 Then
             Return
         End If
-        m_perfLastTick = System.Diagnostics.Stopwatch.GetTimestamp()
-        Dim assemblyPath As String = AssemblyDocument.FullFileName
-        If String.IsNullOrWhiteSpace(assemblyPath) OrElse
-           Not IO.File.Exists(assemblyPath) Then
-            Throw New InvalidOperationException(
-                "진단로그 생성을 위해 최상위 Assembly를 먼저 저장해주세요.")
-        End If
-        Dim fileName As String =
-            "Perforation_Diagnostic_" &
-            DateTime.Now.ToString(
-                "yyyyMMdd_HHmmss_fff",
-                Globalization.CultureInfo.InvariantCulture) &
-            ".txt"
-        Dim logPath As String = IO.Path.Combine(
-            IO.Path.GetDirectoryName(assemblyPath),
-            fileName)
-        m_perforationLogWriter = New IO.StreamWriter(
-            logPath,
-            False,
-            New System.Text.UTF8Encoding(True),
-            65536) With {
-                .AutoFlush = False
-            }
-        m_perforationLogPath = logPath
-        WritePerforationDiagnostic("DIAGNOSTIC_START")
-        WritePerforationDiagnostic("TOP_ASSEMBLY | " & assemblyPath)
-        If PERFORATION_LOG_MODE = PerforationDiagnosticMode.Detailed Then
-            WritePerforationDiagnostic(
-                "SELECTED_BODY | " & GetOccurrencePathKey(selectedBody))
-            TracePerforationOccurrenceState(selectedBody, "SELECTED_BODY")
-        End If
+        m_perforationDiagnostic.AppendLine(
+            If(message, String.Empty))
     End Sub
-    Private Sub WritePerforationDiagnostic(message As String)
-        If m_perforationLogWriter Is Nothing Then Return
-        If PERFORATION_LOG_MODE = PerforationDiagnosticMode.Performance Then
-            If String.IsNullOrEmpty(message) Then Return
-            Dim keepMessage As Boolean =
-                message.StartsWith("PERF | ", StringComparison.Ordinal) OrElse
-                message.StartsWith("TOP_ASSEMBLY | ", StringComparison.Ordinal) OrElse
-                message.StartsWith("PERFORATION_EXCEPTION | ", StringComparison.Ordinal) OrElse
-                message = "DIAGNOSTIC_START" OrElse
-                message = "DIAGNOSTIC_END" OrElse
-                message = "PERFORATION_COMPLETED"
-            If Not keepMessage Then Return
-        End If
+    Private Function DiagnosticPointMm(
+        point As Inventor.Point
+    ) As String
+        If point Is Nothing Then Return "Nothing"
         Try
-            m_perforationLogWriter.WriteLine(
-                DateTime.Now.ToString(
-                    "HH:mm:ss.fff",
+            Return "(" &
+                (point.X * 10.0).ToString(
+                    "0.###",
                     Globalization.CultureInfo.InvariantCulture) &
-                " | " & If(message, String.Empty))
-        Catch
-        End Try
-    End Sub
-    Private Sub EndPerforationDiagnostic()
-        If m_perforationLogWriter Is Nothing Then Return
-        WritePerforationDiagnostic("DIAGNOSTIC_END")
-        Try
-            m_perforationLogWriter.Dispose()
-        Catch
-        Finally
-            m_perforationLogWriter = Nothing
-        End Try
-    End Sub
-    Private Sub TracePerforationOccurrenceState(
-        occurrence As ComponentOccurrence,
-        role As String
-    )
-        If PERFORATION_LOG_MODE <> PerforationDiagnosticMode.Detailed OrElse
-           occurrence Is Nothing Then
-            Return
-        End If
-        Dim currentOccurrence As ComponentOccurrence = occurrence
-        While currentOccurrence IsNot Nothing
-            Try
-                Dim occurrencePath As String =
-                    GetOccurrencePathKey(currentOccurrence)
-                If m_loggedPerforationOccurrences.Add(occurrencePath) Then
-                    Dim adaptiveState As String = "UNKNOWN"
-                    Dim flexibleState As String = "N/A"
-                    Dim suppressedState As String = "UNKNOWN"
-                    Dim modelState As String = "UNKNOWN"
-                    Try
-                        adaptiveState = currentOccurrence.Adaptive.ToString()
-                    Catch ex As Exception
-                        adaptiveState = "ERROR: " & ex.Message
-                    End Try
-                    Try
-                        If currentOccurrence.DefinitionDocumentType =
-                           DocumentTypeEnum.kAssemblyDocumentObject Then
-                            flexibleState = currentOccurrence.Flexible.ToString()
-                        End If
-                    Catch ex As Exception
-                        flexibleState = "ERROR: " & ex.Message
-                    End Try
-                    Try
-                        suppressedState = currentOccurrence.Suppressed.ToString()
-                    Catch ex As Exception
-                        suppressedState = "ERROR: " & ex.Message
-                    End Try
-                    Try
-                        modelState = currentOccurrence.ActiveModelState
-                    Catch ex As Exception
-                        modelState = "ERROR: " & ex.Message
-                    End Try
-                    WritePerforationDiagnostic(
-                        "OCCURRENCE_STATE | Role=" & role &
-                        " | Path=" & occurrencePath &
-                        " | Adaptive=" & adaptiveState &
-                        " | Flexible=" & flexibleState &
-                        " | Suppressed=" & suppressedState &
-                        " | ModelState=" & modelState)
-                End If
-                currentOccurrence = currentOccurrence.ParentOccurrence
-            Catch ex As Exception
-                WritePerforationDiagnostic(
-                    "OCCURRENCE_STATE_ERROR | " & ex.ToString())
-                Exit While
-            End Try
-        End While
-    End Sub
-    Private Sub TracePerforationHoleGroup(
-        keyManager As ReferenceKeyManager,
-        group As HoleGroupInfo,
-        stage As String
-    )
-        If PERFORATION_LOG_MODE <> PerforationDiagnosticMode.Detailed OrElse
-           group Is Nothing Then
-            Return
-        End If
-        Try
-            WritePerforationDiagnostic(
-                "GROUP | Stage=" & stage &
-                " | Name=" & GetHoleGroupDisplayName(group) &
-                " | Body=" & If(group.BodyOccurrenceKey, String.Empty) &
-                " | StartContext=" & group.FaceKeyContext.ToString() &
-                " | EndContext=" & group.TerminationFaceKeyContext.ToString() &
-                " | StartKey=" & If(group.FaceKey, String.Empty) &
-                " | EndKey=" & If(group.TerminationFaceKey, String.Empty))
-            If stage = "BEFORE_SKETCH" Then
-                For Each target As ComponentOccurrence In group.TargetOccurrences
-                    TracePerforationOccurrenceState(target, "HOLE_TARGET")
-                Next
-                For Each center As HoleCenterLinkInfo In group.CenterLinks
-                    If center Is Nothing Then Continue For
-                    WritePerforationDiagnostic(
-                        "CENTER | Source=" &
-                        If(center.SourceOccurrencePath, String.Empty) &
-                        " | Part=" &
-                        If(center.SourcePartName, String.Empty))
-                    TracePerforationOccurrenceState(
-                        center.SourceOccurrence,
-                        "HOLE_SOURCE")
-                    If center.ModelPoint IsNot Nothing Then
-                        WritePerforationDiagnostic(
-                            "CENTER_POSITION_MM | X=" &
-                            (center.ModelPoint.X * 10.0).ToString("0.000") &
-                            " | Y=" &
-                            (center.ModelPoint.Y * 10.0).ToString("0.000") &
-                            " | Z=" &
-                            (center.ModelPoint.Z * 10.0).ToString("0.000"))
-                    End If
-                Next
-            End If
-            Dim resolvedFace As Object = ResolveFaceFromReferenceKey(
-                keyManager,
-                group.TerminationFaceReferenceKey,
-                group.TerminationFaceKeyContext)
-            WritePerforationDiagnostic(
-                "TERMINATION_BIND | Stage=" & stage &
-                " | Result=" &
-                If(resolvedFace Is Nothing, "FAIL", "OK") &
-                " | FaceType=" &
-                If(TypeOf resolvedFace Is FaceProxy,
-                   "FaceProxy",
-                   If(TypeOf resolvedFace Is Face, "Face", "NONE")))
+                ", " &
+                (point.Y * 10.0).ToString(
+                    "0.###",
+                    Globalization.CultureInfo.InvariantCulture) &
+                ", " &
+                (point.Z * 10.0).ToString(
+                    "0.###",
+                    Globalization.CultureInfo.InvariantCulture) &
+                ") mm"
         Catch ex As Exception
-            WritePerforationDiagnostic(
-                "GROUP_TRACE_ERROR | " & ex.ToString())
+            Return "좌표 확인 실패: " & ex.Message
         End Try
-    End Sub
+    End Function
+    Private Function DiagnosticPoint2dMm(
+        point As Point2d
+    ) As String
+        If point Is Nothing Then Return "Nothing"
+        Try
+            Return "(" &
+                (point.X * 10.0).ToString(
+                    "0.###",
+                    Globalization.CultureInfo.InvariantCulture) &
+                ", " &
+                (point.Y * 10.0).ToString(
+                    "0.###",
+                    Globalization.CultureInfo.InvariantCulture) &
+                ") mm"
+        Catch ex As Exception
+            Return "스케치 좌표 확인 실패: " & ex.Message
+        End Try
+    End Function
+    Private Function GetPerforationDiagnosticReport() As String
+        If Not ENABLE_PERFORATION_DIAGNOSTIC OrElse
+           m_perforationDiagnostic Is Nothing Then
+            Return String.Empty
+        End If
+        Return vbCrLf & vbCrLf &
+               New String("="c, 70) & vbCrLf &
+               "[PERFORATION DIAGNOSTIC / 단위 mm]" & vbCrLf &
+               m_perforationDiagnostic.ToString()
+    End Function
     <DllImport("user32.dll")>
     Private Shared Function ReleaseCapture() As Boolean
     End Function
@@ -687,6 +527,16 @@ Public Class PerforationForm
         Dim validationMessage As String = String.Empty
         Dim reportText As String = String.Empty
         Dim originalButtonText As String = chb.Text
+        m_perforationDiagnostic =
+            If(ENABLE_PERFORATION_DIAGNOSTIC,
+               New StringBuilder(),
+               Nothing)
+        m_diagnosticFilteredCount = 0
+        AddPerforationDiagnostic(
+            "실행 시각: " &
+            DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff"))
+        AddPerforationDiagnostic(
+            "최상위 Assembly: " & assemblyDocument.FullFileName)
         chb.Enabled = False
         Try
             Me.Hide()
@@ -712,16 +562,25 @@ Public Class PerforationForm
                 validationMessage =
                     "어셈블리 파일만 선택할 수 있습니다."
             Else
+                AddPerforationDiagnostic(
+                    "선택 BODY: " &
+                    GetOccurrencePathKey(selectedOccurrence))
+                AddPerforationDiagnostic(
+                    "BODY 파일: " &
+                    GetOccurrenceFileName(selectedOccurrence))
+                AddPerforationDiagnostic(
+                    "BODY 원점(TOP): " &
+                    DiagnosticPointMm(
+                        GetOccurrenceOriginInAssembly(
+                            inventorApp,
+                            selectedOccurrence)))
                 chb.Text = "처리 중..."
                 lblClose.Enabled = False
                 Me.UseWaitCursor = True
                 Me.Refresh()
                 WinForms.Application.DoEvents()
-
-                ' TXT 생성 없이 전체 자동 타공 소요시간만 측정합니다.
                 Dim perforationWatch As System.Diagnostics.Stopwatch =
                     System.Diagnostics.Stopwatch.StartNew()
-
                 reportText =
                     BuildInterferenceReport(
                         inventorApp,
@@ -738,22 +597,10 @@ Public Class PerforationForm
                         "0.000",
                         Globalization.CultureInfo.InvariantCulture) &
                     " 초"
-                If PERFORATION_LOG_MODE <> PerforationDiagnosticMode.Off Then
-                    WritePerforationDiagnostic(
-                        "PERF | TOTAL_BUILD_INTERFERENCE_REPORT" &
-                        " | DurationMs=" &
-                        perforationWatch.Elapsed.TotalMilliseconds.ToString(
-                            "0.0",
-                            Globalization.CultureInfo.InvariantCulture))
-                End If
-                WritePerforationDiagnostic("PERFORATION_COMPLETED")
             End If
         Catch ex As Exception
             operationError = ex
-            WritePerforationDiagnostic(
-                "PERFORATION_EXCEPTION | " & ex.ToString())
         Finally
-            EndPerforationDiagnostic()
             RestorePerforationForm()
             If Not Me.IsDisposed Then
                 chb.Text = originalButtonText
@@ -772,16 +619,10 @@ Public Class PerforationForm
                 vbCrLf &
                 vbCrLf &
                 operationError.Message
-            If Not String.IsNullOrWhiteSpace(m_perforationLogPath) Then
-                errorText &= vbCrLf & vbCrLf &
-                    "진단로그: " & m_perforationLogPath
-            End If
-            WinForms.MessageBox.Show(
-                Me,
-                errorText,
-                "Perforation",
-                WinForms.MessageBoxButtons.OK,
-                WinForms.MessageBoxIcon.Error)
+            ShowInterferenceResultDialog(
+                errorText & vbCrLf &
+                operationError.ToString() &
+                GetPerforationDiagnosticReport())
             Return
         End If
         If Not String.IsNullOrWhiteSpace(validationMessage) Then
@@ -793,12 +634,8 @@ Public Class PerforationForm
                 WinForms.MessageBoxIcon.Warning)
             Return
         End If
-        If Not String.IsNullOrWhiteSpace(m_perforationLogPath) Then
-            reportText &= vbCrLf & vbCrLf &
-                "[진단로그]" & vbCrLf &
-                m_perforationLogPath
-        End If
-        ShowInterferenceResultDialog(reportText)
+        ShowInterferenceResultDialog(
+            reportText & GetPerforationDiagnosticReport())
     End Sub
     Private Sub RestorePerforationForm()
         If Me.IsDisposed Then
@@ -962,19 +799,14 @@ Public Class PerforationForm
             End Try
         End If
     End Sub
-
     Private Function ForcePerforationGeometryRebuild(
         bodyAssemblyDocument As AssemblyDocument,
         topAssemblyDocument As AssemblyDocument,
         Optional tryTopUpdateFirst As Boolean = False,
         Optional tryBodyUpdateFirst As Boolean = False
     ) As Boolean
-
         Dim allRebuildsClean As Boolean = True
         If bodyAssemblyDocument IsNot Nothing Then
-            Dim rebuildWatch As System.Diagnostics.Stopwatch =
-                System.Diagnostics.Stopwatch.StartNew()
-            Dim performanceStage As String = "REBUILD_BODY"
             Try
                 Dim bodyRebuildResult As Boolean = False
                 If tryBodyUpdateFirst Then
@@ -987,12 +819,6 @@ Public Class PerforationForm
                     Catch
                         bodyRebuildResult = False
                     End Try
-                    If bodyRebuildResult Then
-                        performanceStage = updateStage & "_BODY_UPDATE2"
-                    Else
-                        performanceStage =
-                            updateStage & "_BODY_FALLBACK_REBUILD"
-                    End If
                 End If
                 If Not bodyRebuildResult Then
                     bodyRebuildResult =
@@ -1010,23 +836,12 @@ Public Class PerforationForm
                     vbCrLf &
                     ex.Message,
                     ex)
-            Finally
-                rebuildWatch.Stop()
-                WritePerforationDiagnostic(
-                    "PERF | " & performanceStage &
-                    " | DurationMs=" &
-                    rebuildWatch.Elapsed.TotalMilliseconds.ToString(
-                        "0.0",
-                        Globalization.CultureInfo.InvariantCulture))
             End Try
         End If
         If topAssemblyDocument IsNot Nothing AndAlso
            Not Object.ReferenceEquals(
                bodyAssemblyDocument,
                topAssemblyDocument) Then
-            Dim rebuildWatch As System.Diagnostics.Stopwatch =
-                System.Diagnostics.Stopwatch.StartNew()
-            Dim performanceStage As String = "REBUILD_TOP"
             Try
                 Dim topRebuildResult As Boolean = False
                 If tryTopUpdateFirst Then
@@ -1039,12 +854,6 @@ Public Class PerforationForm
                     Catch
                         topRebuildResult = False
                     End Try
-                    If topRebuildResult Then
-                        performanceStage = updateStage & "_TOP_UPDATE2"
-                    Else
-                        performanceStage =
-                            updateStage & "_TOP_FALLBACK_REBUILD"
-                    End If
                 End If
                 If Not topRebuildResult Then
                     topRebuildResult =
@@ -1062,14 +871,6 @@ Public Class PerforationForm
                     vbCrLf &
                     ex.Message,
                     ex)
-            Finally
-                rebuildWatch.Stop()
-                WritePerforationDiagnostic(
-                    "PERF | " & performanceStage &
-                    " | DurationMs=" &
-                    rebuildWatch.Elapsed.TotalMilliseconds.ToString(
-                        "0.0",
-                        Globalization.CultureInfo.InvariantCulture))
             End Try
         End If
         Return allRebuildsClean
@@ -1326,15 +1127,13 @@ Public Class PerforationForm
                         ex)
                     End Try
                 Next
-                MarkPerforationPerformance("MANAGED_HOLE_SUPPRESSION")
                 suppressionWasApplied =
                 True
                 suppressionRebuildClean =
     ForcePerforationGeometryRebuild(
         bodyAssemblyDocument,
         topAssemblyDocument,
-        OPTIMIZE_TOP_BEFORE_ANALYSIS,
-        "BEFORE_INTERFERENCE")
+        OPTIMIZE_TOP_BEFORE_ANALYSIS)
                 allowDeleteMissingManagedPoints =
     suppressionRebuildClean
             End If
@@ -1393,12 +1192,10 @@ Public Class PerforationForm
                 vbCrLf &
                 "불완전한 간섭 결과로 기존 Hole이 삭제되지 않도록 작업을 중단합니다.")
             End If
-            MarkPerforationPerformance("PREPARE_INTERFERENCE_SETS")
             Dim rawInterferenceResults As InterferenceResults =
             assemblyDefinition.AnalyzeInterference(
                 freshBodySet,
                 freshCandidateSet)
-            MarkPerforationPerformance("ANALYZE_INTERFERENCE_API")
             If rawInterferenceResults IsNot Nothing Then
                 For Each rawResult As InterferenceResult _
                 In rawInterferenceResults
@@ -1453,7 +1250,6 @@ Public Class PerforationForm
                             topAssemblyDocument,
                             OPTIMIZE_TOP_AFTER_RESTORE,
                             OPTIMIZE_BODY_AFTER_RESTORE)
-
                     If Not restoreRebuildClean Then
                         allowDeleteMissingManagedPoints = False
                         Throw New InvalidOperationException(
@@ -1466,7 +1262,6 @@ Public Class PerforationForm
                 oldScreenUpdating
             End Try
         End Try
-        MarkPerforationPerformance("INTERFERENCE_RESULTS_AND_RESTORE")
         For Each detectedPair As InterferenceOccurrencePair _
         In detectedPairs
             If detectedPair Is Nothing Then
@@ -1498,7 +1293,6 @@ Public Class PerforationForm
             result.Add(
             detectedPair)
         Next
-        MarkPerforationPerformance("INTERFERENCE_OCCURRENCE_REBIND")
         Return result
     End Function
     Private Function BuildInterferenceReport(
@@ -1575,6 +1369,9 @@ Public Class PerforationForm
                     vbCrLf &
                     "기존 Hole 오삭제를 방지하기 위해 작업을 중단합니다.")
             End If
+            AddPerforationDiagnostic(
+                "BODY Leaf Part 개수: " &
+                bodyPartOccurrences.Count.ToString())
             If bodyPartOccurrences.Count = 0 Then
                 Throw New InvalidOperationException(
                     "선택한 Body Assembly 내부에서 검사 가능한 Part를 찾지 못했습니다.")
@@ -1620,6 +1417,13 @@ Public Class PerforationForm
                 End Try
                 If occurrenceDocumentType <>
                    DocumentTypeEnum.kAssemblyDocumentObject Then
+                    If occurrenceDocumentType =
+                       DocumentTypeEnum.kPartDocumentObject AndAlso
+                       IsTargetInterferencePart(topOccurrence) Then
+                        AddPerforationDiagnostic(
+                            "[CANDIDATE SKIP / TOP 직접 Part] " &
+                            GetOccurrencePathKey(topOccurrence))
+                    End If
                     Continue For
                 End If
                 CollectCandidatePartOccurrences(
@@ -1636,7 +1440,15 @@ Public Class PerforationForm
                     vbCrLf &
                     "기존 Hole 오삭제를 방지하기 위해 작업을 중단합니다.")
             End If
+            AddPerforationDiagnostic(
+                "후보 Leaf Part 개수: " &
+                candidatePartOccurrences.Count.ToString())
+            AddPerforationDiagnostic(
+                "파일명 필터 제외 Leaf 개수: " &
+                m_diagnosticFilteredCount.ToString())
             If candidatePartOccurrences.Count = 0 Then
+                AddPerforationDiagnostic(
+                    "[STOP] 간섭 후보가 없어 새 타공을 생성하지 않습니다.")
                 AdvanceProgressSafe(
         scanProgress,
         "3/4 간섭 후보가 없습니다.")
@@ -1685,6 +1497,12 @@ Public Class PerforationForm
             allowDeleteMissingManagedPoints)
             Dim interferenceCount As Integer =
     interferenceResults.Count
+            AddPerforationDiagnostic(
+                "AnalyzeInterference 결과 쌍: " &
+                interferenceCount.ToString())
+            AddPerforationDiagnostic(
+                "기존 자동 Hole 누락 삭제 허용: " &
+                allowDeleteMissingManagedPoints.ToString())
             AdvanceProgressSafe(
                 scanProgress,
                 "4/4 간섭 검사 완료: " &
@@ -1747,12 +1565,19 @@ Public Class PerforationForm
                     interferenceResult.OccurrenceTwo
                 If occurrenceOne Is Nothing OrElse
                    occurrenceTwo Is Nothing Then
+                    AddPerforationDiagnostic(
+                        "[PAIR " & interferenceIndex.ToString() &
+                        "] SKIP: Occurrence Nothing")
                     Continue For
                 End If
                 Dim occurrenceOneKey As String =
                     GetOccurrencePathKey(occurrenceOne)
                 Dim occurrenceTwoKey As String =
                     GetOccurrencePathKey(occurrenceTwo)
+                AddPerforationDiagnostic("")
+                AddPerforationDiagnostic(
+                    "[PAIR " & interferenceIndex.ToString() & "] " &
+                    occurrenceOneKey & " <-> " & occurrenceTwoKey)
                 Dim interferingBodyPart As ComponentOccurrence = Nothing
                 Dim interferingOtherPart As ComponentOccurrence = Nothing
                 If bodyPartKeys.Contains(occurrenceOneKey) AndAlso
@@ -1764,6 +1589,8 @@ Public Class PerforationForm
                     interferingBodyPart = occurrenceTwo
                     interferingOtherPart = occurrenceOne
                 Else
+                    AddPerforationDiagnostic(
+                        "  SKIP: BODY/후보 경로 분류 실패")
                     Continue For
                 End If
                 Dim currentInterferingSourcePath As String =
@@ -1777,6 +1604,8 @@ Public Class PerforationForm
                 Dim interferingDocument As Inventor.Document =
                     GetOccurrenceDocument(interferingOtherPart)
                 If interferingDocument Is Nothing Then
+                    AddPerforationDiagnostic(
+                        "  SKIP: 간섭 Source Document Nothing")
                     Continue For
                 End If
                 Dim documentKey As String =
@@ -1823,11 +1652,20 @@ Public Class PerforationForm
                         documentKey,
                         item)
                 End If
+                AddPerforationDiagnostic(
+                    "  Source: " & currentInterferingSourcePath &
+                    " / File=" & item.FileName &
+                    " / HOLE SIZE=" & item.HoleSize)
                 Dim holeDiameterMm As Double
                 If Not TryParseHoleDiameterMm(
                     item.HoleSize,
                     holeDiameterMm) Then
                     holeSummary.SkippedNoHoleSizeCount += 1
+                    AddPerforationDiagnostic(
+                        "  SKIP: HOLE SIZE 해석 실패" &
+                        " / Maker=" & item.Maker &
+                        " / PartName=" & item.PartName &
+                        " / Spec=" & item.Spec)
                     Continue For
                 End If
                 Dim occurrenceOriginInTopAssembly As Inventor.Point =
@@ -1836,6 +1674,8 @@ Public Class PerforationForm
         interferingOtherPart)
                 If occurrenceOriginInTopAssembly Is Nothing Then
                     holeSummary.SkippedNoOriginPointCount += 1
+                    AddPerforationDiagnostic(
+                        "  SKIP: Source TOP 원점 변환 실패")
                     Continue For
                 End If
                 Dim occurrenceOriginInBodyAssembly As Inventor.Point =
@@ -1844,8 +1684,48 @@ Public Class PerforationForm
         selectedBodyAssembly)
                 If occurrenceOriginInBodyAssembly Is Nothing Then
                     holeSummary.SkippedNoOriginPointCount += 1
+                    AddPerforationDiagnostic(
+                        "  SKIP: TOP -> BODY 좌표 변환 실패")
                     Continue For
                 End If
+                AddPerforationDiagnostic(
+                    "  Source 원점 TOP: " &
+                    DiagnosticPointMm(occurrenceOriginInTopAssembly))
+                AddPerforationDiagnostic(
+                    "  Source 원점 BODY: " &
+                    DiagnosticPointMm(occurrenceOriginInBodyAssembly))
+                Try
+                    Dim roundTripPoint As Inventor.Point =
+                        occurrenceOriginInBodyAssembly.Copy()
+                    roundTripPoint.TransformBy(
+                        selectedBodyAssembly.Transformation)
+                    Dim roundTripErrorMm As Double =
+                        roundTripPoint.DistanceTo(
+                            occurrenceOriginInTopAssembly) * 10.0
+                    AddPerforationDiagnostic(
+                        "  BODY -> TOP 역검산: " &
+                        DiagnosticPointMm(roundTripPoint) &
+                        " / 오차=" &
+                        roundTripErrorMm.ToString(
+                            "0.######",
+                            Globalization.CultureInfo.InvariantCulture) &
+                        " mm")
+                    Dim parentOccurrence As ComponentOccurrence =
+                        interferingOtherPart.ParentOccurrence
+                    If parentOccurrence IsNot Nothing Then
+                        AddPerforationDiagnostic(
+                            "  Source 상위 Occurrence: " &
+                            GetOccurrencePathKey(parentOccurrence) &
+                            " / 원점 TOP: " &
+                            DiagnosticPointMm(
+                                GetOccurrenceOriginInAssembly(
+                                    inventorApp,
+                                    parentOccurrence)))
+                    End If
+                Catch ex As Exception
+                    AddPerforationDiagnostic(
+                        "  좌표 검산 실패: " & ex.Message)
+                End Try
                 If Not String.IsNullOrWhiteSpace(
     currentInterferingSourcePath) Then
                     currentInterferingSourcePoints(
@@ -1858,11 +1738,19 @@ Public Class PerforationForm
         selectedBodyAssembly,
         interferingBodyPart)
                 If bodyContextOccurrence Is Nothing Then
+                    AddPerforationDiagnostic(
+                        "  SKIP: BODY 문맥 Occurrence를 다시 찾지 못함 / " &
+                        GetOccurrencePathKey(interferingBodyPart))
                     Continue For
                 End If
                 Dim bodyOccurrenceKey As String =
     GetOccurrencePathKey(
         bodyContextOccurrence)
+                Dim sourceAxisInBody As UnitVector =
+                    GetSourceCylinderAxisInBodyAssembly(
+                        interferingOtherPart,
+                        occurrenceOriginInTopAssembly,
+                        selectedBodyAssembly)
                 Dim representativeFace As PlanarFaceCandidate =
     FindNearestPlanarFace(
         bodyAssemblyDocument,
@@ -1871,51 +1759,131 @@ Public Class PerforationForm
         keyContext,
         occurrenceOriginInBodyAssembly,
         planarFaceCache,
-        preEditResolvedFaceCache)
+        preEditResolvedFaceCache,
+        sourceAxisInBody)
                 If representativeFace Is Nothing Then
                     holeSummary.SkippedNoPlanarFaceCount += 1
+                    AddPerforationDiagnostic(
+                        "  SKIP: 관통축 조건에 맞는 시작 평면 없음 / BODY=" &
+                        bodyOccurrenceKey)
                     Continue For
                 End If
+                AddPerforationDiagnostic(
+                    "  BODY Target: " & bodyOccurrenceKey &
+                    " / 시작 Face=" & representativeFace.FaceKey &
+                    " / 예상 두께=" &
+                    (representativeFace.EstimatedThicknessCm * 10.0).
+                        ToString(
+                            "0.###",
+                            Globalization.CultureInfo.InvariantCulture) &
+                    " mm")
                 Dim startFaceObject As Object =
     ResolvePlanarFaceFromReferenceKey(
         keyManager,
         representativeFace)
                 If startFaceObject Is Nothing Then
                     holeSummary.SkippedNoPlanarFaceCount += 1
+                    AddPerforationDiagnostic(
+                        "  SKIP: 시작 Face ReferenceKey 바인딩 실패")
                     Continue For
                 End If
+                Dim startClosestPoint As Inventor.Point =
+                    GetClosestPointOnFace(
+                        startFaceObject,
+                        occurrenceOriginInBodyAssembly)
+                AddPerforationDiagnostic(
+                    "  시작 Face 최근접점: " &
+                    DiagnosticPointMm(startClosestPoint))
                 Dim terminationFace As FaceReferenceInfo =
     FindNextTerminationFaceReference(
         inventorApp,
         keyManager,
         startFaceObject,
         occurrenceOriginInBodyAssembly,
-        keyContext)
+        keyContext,
+        holeDiameterMm,
+        representativeFace.EstimatedThicknessCm)
+                If terminationFace Is Nothing AndAlso
+                   sourceAxisInBody IsNot Nothing Then
+                    AddPerforationDiagnostic(
+                        "  [FACE RETRY] 최초 종료 Face 검색 실패 - 대체 면 검색 시작")
+                    Dim excludedFaceKeys As New HashSet(Of String)(
+                        StringComparer.OrdinalIgnoreCase)
+                    excludedFaceKeys.Add(representativeFace.FaceKey)
+                    For retryIndex As Integer = 1 To 8
+                        Dim alternativeFace As PlanarFaceCandidate =
+                            FindNearestPlanarFace(
+                                bodyAssemblyDocument,
+                                bodyContextOccurrence,
+                                bodyOccurrenceKey,
+                                keyContext,
+                                occurrenceOriginInBodyAssembly,
+                                planarFaceCache,
+                                preEditResolvedFaceCache,
+                                sourceAxisInBody,
+                                excludedFaceKeys,
+                                True)
+                        If alternativeFace Is Nothing Then
+                            AddPerforationDiagnostic(
+                                "  [FACE RETRY] 관통축이 통과하는 대체 Face 없음")
+                            Exit For
+                        End If
+                        excludedFaceKeys.Add(alternativeFace.FaceKey)
+                        Dim alternativeFaceObject As Object =
+                            ResolvePlanarFaceFromReferenceKey(
+                                keyManager,
+                                alternativeFace)
+                        If alternativeFaceObject Is Nothing Then
+                            Continue For
+                        End If
+                        Dim alternativeTermination As FaceReferenceInfo =
+                            FindNextTerminationFaceReference(
+                                inventorApp,
+                                keyManager,
+                                alternativeFaceObject,
+                                occurrenceOriginInBodyAssembly,
+                                keyContext,
+                                holeDiameterMm,
+                                alternativeFace.EstimatedThicknessCm)
+                        If alternativeTermination Is Nothing Then
+                            AddPerforationDiagnostic(
+                                "  [FACE RETRY " & retryIndex.ToString() &
+                                "] 종료 Face 검색 실패")
+                            Continue For
+                        End If
+                        representativeFace = alternativeFace
+                        startFaceObject = alternativeFaceObject
+                        terminationFace = alternativeTermination
+                        AddPerforationDiagnostic(
+                            "  [FACE RETRY SUCCESS] 시작 Face=" &
+                            representativeFace.FaceKey &
+                            " / 종료 거리=" &
+                            (terminationFace.RayDistanceCm * 10.0).
+                                ToString(
+                                    "0.###",
+                                    Globalization.CultureInfo.InvariantCulture) &
+                            " mm")
+                        Exit For
+                    Next
+                End If
                 If terminationFace Is Nothing Then
-                    WritePerforationDiagnostic(
-                        "NO_TERMINATION_FACE | Source=" &
-                        currentInterferingSourcePath &
-                        " | Body=" & bodyOccurrenceKey)
-                    TracePerforationOccurrenceState(
-                        interferingBodyPart,
-                        "NO_TERMINATION_BODY")
-                    TracePerforationOccurrenceState(
-                        interferingOtherPart,
-                        "NO_TERMINATION_SOURCE")
+                    AddPerforationDiagnostic(
+                        "  SKIP: 종료 Face Ray 검색 실패 - 유효한 대체 면 없음")
                     Continue For
                 End If
+                AddPerforationDiagnostic(
+                    "  종료 Face: " & terminationFace.FaceKey &
+                    " / Ray 거리=" &
+                    (terminationFace.RayDistanceCm * 10.0).
+                        ToString(
+                            "0.###",
+                            Globalization.CultureInfo.InvariantCulture) &
+                    " mm")
                 Dim initialTerminationFace As Object =
                     ResolveFaceFromReferenceKey(
                         keyManager,
                         terminationFace.FaceReferenceKey,
                         terminationFace.FaceKeyContext)
-                WritePerforationDiagnostic(
-                    "FACE_DETECTED | Source=" &
-                    currentInterferingSourcePath &
-                    " | Body=" & bodyOccurrenceKey &
-                    " | HoleSize=" & item.HoleSize &
-                    " | ImmediateBind=" &
-                    If(initialTerminationFace Is Nothing, "FAIL", "OK"))
                 If representativeFace.EstimatedThicknessCm > 0.0 Then
                     Dim startPlane As Inventor.Plane = Nothing
                     Dim endPlane As Inventor.Plane = Nothing
@@ -1957,23 +1925,15 @@ Public Class PerforationForm
                             representativeFace.EstimatedThicknessCm)
                     If Not facesParallel OrElse
                        thicknessDifferenceCm > 0.05 Then
-                        WritePerforationDiagnostic(
-                            "INVALID_SHEET_EXTENT | Body=" &
-                            bodyOccurrenceKey &
-                            " | Source=" & currentInterferingSourcePath &
-                            " | EstimatedThicknessMm=" &
-                            (representativeFace.EstimatedThicknessCm * 10.0).
-                                ToString("0.000",
-                                    Globalization.CultureInfo.InvariantCulture) &
-                            " | RayDistanceMm=" &
-                            (terminationFace.RayDistanceCm * 10.0).
-                                ToString("0.000",
-                                    Globalization.CultureInfo.InvariantCulture) &
-                            " | DifferenceMm=" &
+                        AddPerforationDiagnostic(
+                            "  SKIP: 시작/종료 면 평행도 또는 두께 불일치" &
+                            " / 평행=" & facesParallel.ToString() &
+                            " / 두께 차이=" &
                             (thicknessDifferenceCm * 10.0).
-                                ToString("0.000",
+                                ToString(
+                                    "0.###",
                                     Globalization.CultureInfo.InvariantCulture) &
-                            " | Parallel=" & facesParallel.ToString())
+                            " mm")
                         Continue For
                     End If
                 End If
@@ -2042,10 +2002,18 @@ Public Class PerforationForm
     GetOccurrenceFileName(
         interferingOtherPart),
     item.PartName,
-    currentSourceAssemblyInternalName,
+        currentSourceAssemblyInternalName,
     holeSummary)
+                AddPerforationDiagnostic(
+                    "  GROUP ADD: Ø" &
+                    holeDiameterMm.ToString(
+                        "0.###",
+                        Globalization.CultureInfo.InvariantCulture) &
+                    " / 중심=" &
+                    DiagnosticPointMm(occurrenceOriginInBodyAssembly) &
+                    " / Group 중심 개수=" &
+                    holeGroup.CenterLinks.Count.ToString())
             Next
-            MarkPerforationPerformance("FACE_ANALYSIS_AND_GROUPING")
             AdvanceProgressSafe(
                 analysisProgress,
                 "타공 위치 분석 완료: " &
@@ -2055,13 +2023,6 @@ Public Class PerforationForm
             analysisProgress = Nothing
             preEditResolvedFaceCache.Clear()
             preEditResolvedFaceCache = Nothing
-            For Each diagnosticGroup As HoleGroupInfo In holeGroups.Values
-                If diagnosticGroup IsNot Nothing AndAlso
-                   diagnosticGroup.CenterLinks.Count > 0 Then
-                    TracePerforationHoleGroup(
-                        keyManager, diagnosticGroup, "AFTER_ANALYSIS")
-                End If
-            Next
             Dim pendingExistingHoleDeletions _
     As List(Of PendingManagedHolePointDeletion) =
         Nothing
@@ -2077,14 +2038,26 @@ Public Class PerforationForm
             currentInterferingSourcePoints,
             allowDeleteMissingManagedPoints,
             holeSummary,
-                                                pendingExistingHoleDeletions)
-            MarkPerforationPerformance("EXISTING_HOLE_SYNC_PREPARATION")
-            For Each diagnosticGroup As HoleGroupInfo In holeGroups.Values
-                If diagnosticGroup IsNot Nothing AndAlso
-                   diagnosticGroup.CenterLinks.Count > 0 Then
-                    TracePerforationHoleGroup(
-                        keyManager, diagnosticGroup, "AFTER_SYNC")
-                End If
+                                                                                               pendingExistingHoleDeletions)
+            AddPerforationDiagnostic(
+                "[SYNC] 기존 Hole 삭제 예약=" &
+                pendingExistingHoleDeletions.Count.ToString() &
+                " / 이동 예약=" &
+                pendingExistingHoleUpdates.Count.ToString())
+            For Each pendingDeletion As PendingManagedHolePointDeletion _
+                In pendingExistingHoleDeletions
+                AddPerforationDiagnostic(
+                    "  DELETE: " &
+                    pendingDeletion.ManagedPoint.SourceOccurrencePath &
+                    " / " & pendingDeletion.Reason)
+            Next
+            For Each pendingUpdate As PendingManagedHolePointUpdate _
+                In pendingExistingHoleUpdates
+                AddPerforationDiagnostic(
+                    "  MOVE: " &
+                    pendingUpdate.DisplayName &
+                    " / TO=" &
+                    DiagnosticPointMm(pendingUpdate.TargetModelPoint))
             Next
             ApplyPerforationModelChanges(
     inventorApp,
@@ -2095,7 +2068,18 @@ Public Class PerforationForm
     pendingExistingHoleDeletions,
     pendingExistingHoleUpdates,
     holeSummary
-    )
+        )
+            AddPerforationDiagnostic(
+                "[RESULT] 생성 Feature=" &
+                holeSummary.CreatedFeatureCount.ToString() &
+                " / 생성 중심=" &
+                holeSummary.CreatedCenterCount.ToString() &
+                " / 기존 이동=" &
+                holeSummary.UpdatedExistingCenterCount.ToString() &
+                " / 기존 동일=" &
+                holeSummary.UnchangedExistingCenterCount.ToString() &
+                " / 기존 삭제=" &
+                holeSummary.DeletedExistingCenterCount.ToString())
             Dim reportText As String =
     String.Empty
             If interferenceParts.Count = 0 Then
@@ -2169,90 +2153,272 @@ Public Class PerforationForm
         holeDiameterMm = 0.0
         Return False
     End Function
+    Private Function GetSourceCylinderAxisInBodyAssembly(
+        sourceOccurrence As ComponentOccurrence,
+        sourceOriginTop As Inventor.Point,
+        selectedBodyAssembly As ComponentOccurrence
+    ) As UnitVector
+        If sourceOccurrence Is Nothing OrElse
+           sourceOriginTop Is Nothing OrElse
+           selectedBodyAssembly Is Nothing Then
+            Return Nothing
+        End If
+        Dim bestAxisTop As UnitVector = Nothing
+        Dim bestRadiusCm As Double = -1.0
+        Dim bestOffsetCm As Double = Double.MaxValue
+        Try
+            Dim sourceBodies As SurfaceBodies =
+                sourceOccurrence.SurfaceBodies
+            If sourceBodies Is Nothing Then Return Nothing
+            For bodyIndex As Integer = 1 To sourceBodies.Count
+                Dim sourceBody As SurfaceBody =
+                    sourceBodies.Item(bodyIndex)
+                If sourceBody Is Nothing Then Continue For
+                For faceIndex As Integer = 1 To sourceBody.Faces.Count
+                    Try
+                        Dim sourceFace As Object =
+                            sourceBody.Faces.Item(faceIndex)
+                        Dim cylinder As Inventor.Cylinder = Nothing
+                        If TypeOf sourceFace Is FaceProxy Then
+                            Dim proxy As FaceProxy =
+                                DirectCast(sourceFace, FaceProxy)
+                            If proxy.SurfaceType <>
+                               SurfaceTypeEnum.kCylinderSurface Then
+                                Continue For
+                            End If
+                            cylinder =
+                                TryCast(proxy.Geometry, Inventor.Cylinder)
+                        ElseIf TypeOf sourceFace Is Face Then
+                            Dim nativeFace As Face =
+                                DirectCast(sourceFace, Face)
+                            If nativeFace.SurfaceType <>
+                               SurfaceTypeEnum.kCylinderSurface Then
+                                Continue For
+                            End If
+                            cylinder =
+                                TryCast(nativeFace.Geometry, Inventor.Cylinder)
+                        End If
+                        If cylinder Is Nothing Then Continue For
+                        Dim axis As UnitVector = cylinder.AxisVector
+                        Dim basePoint As Inventor.Point = cylinder.BasePoint
+                        If axis Is Nothing OrElse basePoint Is Nothing Then
+                            Continue For
+                        End If
+                        Dim dx As Double =
+                            sourceOriginTop.X - basePoint.X
+                        Dim dy As Double =
+                            sourceOriginTop.Y - basePoint.Y
+                        Dim dz As Double =
+                            sourceOriginTop.Z - basePoint.Z
+                        Dim axialCm As Double =
+                            dx * axis.X +
+                            dy * axis.Y +
+                            dz * axis.Z
+                        Dim radialCm As Double =
+                            Math.Sqrt(
+                                Math.Max(
+                                    0.0,
+                                    dx * dx + dy * dy + dz * dz -
+                                    axialCm * axialCm))
+                        If radialCm > 0.1 Then Continue For
+                        If cylinder.Radius > bestRadiusCm Then
+                            bestRadiusCm = cylinder.Radius
+                            bestOffsetCm = radialCm
+                            bestAxisTop = axis.Copy()
+                        End If
+                    Catch
+                    End Try
+                Next
+            Next
+            If bestAxisTop Is Nothing Then
+                AddPerforationDiagnostic(
+                    "  [SOURCE AXIS] 중심 원통축 미검출 - 기존 Face 검색 유지")
+                Return Nothing
+            End If
+            Dim inverseBodyTransform As Inventor.Matrix =
+                selectedBodyAssembly.Transformation.Copy()
+            inverseBodyTransform.Invert()
+            bestAxisTop.TransformBy(inverseBodyTransform)
+            AddPerforationDiagnostic(
+                "  [SOURCE AXIS] BODY=(" &
+                bestAxisTop.X.ToString("0.####",
+                    Globalization.CultureInfo.InvariantCulture) & ", " &
+                bestAxisTop.Y.ToString("0.####",
+                    Globalization.CultureInfo.InvariantCulture) & ", " &
+                bestAxisTop.Z.ToString("0.####",
+                    Globalization.CultureInfo.InvariantCulture) & ")" &
+                " / Cylinder Radius=" &
+                (bestRadiusCm * 10.0).ToString("0.###",
+                    Globalization.CultureInfo.InvariantCulture) & "mm" &
+                " / 중심축 오차=" &
+                (bestOffsetCm * 10.0).ToString("0.###",
+                    Globalization.CultureInfo.InvariantCulture) & "mm")
+            Return bestAxisTop
+        Catch ex As Exception
+            AddPerforationDiagnostic(
+                "  [SOURCE AXIS ERROR] " & ex.Message)
+            Return Nothing
+        End Try
+    End Function
     Private Function FindNearestPlanarFace(
-    assemblyDocument As AssemblyDocument,
-    bodyOccurrence As ComponentOccurrence,
-    bodyOccurrenceKey As String,
-    keyContext As Long,
-    referencePoint As Inventor.Point,
-    planarFaceCache As Dictionary(
-        Of String,
-        List(Of PlanarFaceCandidate)),
-    preEditResolvedFaceCache As Dictionary(
-        Of String,
-        Object)
-) As PlanarFaceCandidate
+        assemblyDocument As AssemblyDocument,
+        bodyOccurrence As ComponentOccurrence,
+        bodyOccurrenceKey As String,
+        keyContext As Long,
+        referencePoint As Inventor.Point,
+        planarFaceCache As Dictionary(
+            Of String,
+            List(Of PlanarFaceCandidate)),
+                preEditResolvedFaceCache As Dictionary(
+            Of String,
+            Object),
+        sourceAxisInBody As UnitVector,
+        Optional excludedFaceKeys As HashSet(Of String) = Nothing,
+        Optional requireAxisIntersection As Boolean = False
+    ) As PlanarFaceCandidate
         If assemblyDocument Is Nothing OrElse
-       bodyOccurrence Is Nothing OrElse
-       referencePoint Is Nothing OrElse
-       planarFaceCache Is Nothing OrElse
-       preEditResolvedFaceCache Is Nothing Then
+           bodyOccurrence Is Nothing OrElse
+           referencePoint Is Nothing OrElse
+           planarFaceCache Is Nothing OrElse
+           preEditResolvedFaceCache Is Nothing Then
             Return Nothing
         End If
         Dim planarFaces As List(Of PlanarFaceCandidate) = Nothing
         If Not planarFaceCache.TryGetValue(
-        bodyOccurrenceKey,
-        planarFaces) Then
-            planarFaces =
-            CollectPlanarFacesForOccurrence(
-                assemblyDocument,
-                bodyOccurrence,
-                bodyOccurrenceKey,
-                keyContext)
-            planarFaceCache.Add(
             bodyOccurrenceKey,
-            planarFaces)
+            planarFaces) Then
+            planarFaces =
+                CollectPlanarFacesForOccurrence(
+                    assemblyDocument,
+                    bodyOccurrence,
+                    bodyOccurrenceKey,
+                    keyContext)
+            planarFaceCache.Add(
+                bodyOccurrenceKey,
+                planarFaces)
         End If
         If planarFaces Is Nothing OrElse
-       planarFaces.Count = 0 Then
+           planarFaces.Count = 0 Then
             Return Nothing
         End If
         Dim nearestFace As PlanarFaceCandidate = Nothing
         Dim nearestDistanceCm As Double = Double.MaxValue
-        For Each candidate As PlanarFaceCandidate _
-        In planarFaces
+        Dim axisRejectedCount As Integer = 0
+        For Each candidate As PlanarFaceCandidate In planarFaces
             If candidate Is Nothing OrElse
-           candidate.FaceReferenceKey Is Nothing OrElse
-           candidate.FaceReferenceKey.Length = 0 Then
+               candidate.FaceReferenceKey Is Nothing OrElse
+               candidate.FaceReferenceKey.Length = 0 Then
+                Continue For
+            End If
+            If excludedFaceKeys IsNot Nothing AndAlso
+               excludedFaceKeys.Contains(candidate.FaceKey) Then
                 Continue For
             End If
             Dim faceObject As Object = Nothing
             If Not preEditResolvedFaceCache.TryGetValue(
-            candidate.FaceKey,
-            faceObject) Then
+                candidate.FaceKey,
+                faceObject) Then
                 faceObject =
-                ResolvePlanarFaceFromReferenceKey(
-                    assemblyDocument.ReferenceKeyManager,
-                    candidate)
+                    ResolvePlanarFaceFromReferenceKey(
+                        assemblyDocument.ReferenceKeyManager,
+                        candidate)
                 If faceObject IsNot Nothing Then
                     preEditResolvedFaceCache.Add(
-                    candidate.FaceKey,
-                    faceObject)
+                        candidate.FaceKey,
+                        faceObject)
                 End If
             End If
-            If faceObject Is Nothing Then
-                Continue For
+            If faceObject Is Nothing Then Continue For
+            If sourceAxisInBody IsNot Nothing Then
+                Dim facePlane As Inventor.Plane = Nothing
+                Try
+                    If TypeOf faceObject Is FaceProxy Then
+                        facePlane =
+                            TryCast(
+                                DirectCast(faceObject, FaceProxy).Geometry,
+                                Inventor.Plane)
+                    ElseIf TypeOf faceObject Is Face Then
+                        facePlane =
+                            TryCast(
+                                DirectCast(faceObject, Face).Geometry,
+                                Inventor.Plane)
+                    End If
+                Catch
+                    facePlane = Nothing
+                End Try
+                If facePlane Is Nothing Then
+                    Continue For
+                End If
+                Dim axisAlignment As Double =
+                    Math.Abs(
+                        facePlane.Normal.DotProduct(sourceAxisInBody))
+                If axisAlignment < 0.98 Then
+                    axisRejectedCount += 1
+                    Continue For
+                End If
             End If
             Dim closestPoint As Inventor.Point =
-            GetClosestPointOnFace(
-                faceObject,
-                referencePoint)
-            If closestPoint Is Nothing Then
-                Continue For
-            End If
+                GetClosestPointOnFace(
+                    faceObject,
+                    referencePoint)
+            If closestPoint Is Nothing Then Continue For
             Dim distanceCm As Double
             Try
                 distanceCm =
-                referencePoint.DistanceTo(
-                    closestPoint)
+                    referencePoint.DistanceTo(closestPoint)
             Catch
                 Continue For
             End Try
+
+            ' [PERFORATION FACE RETRY SAFETY]
+            ' 대체 Face 검색에서만 지나치게 먼 면을 제외합니다.
+            ' Inventor 내부 길이 단위는 cm이므로 20cm = 200mm입니다.
+            '
+            ' 기존 Hole 때문에 근처 Face 검색이 실패하더라도
+            ' 설비 내부의 먼 평면을 선택하여 타공하는 일을 방지합니다.
+            If requireAxisIntersection AndAlso
+               distanceCm > 20.0 Then
+                Continue For
+            End If
+
+            If requireAxisIntersection AndAlso
+               sourceAxisInBody IsNot Nothing Then
+                Dim dx As Double = closestPoint.X - referencePoint.X
+                Dim dy As Double = closestPoint.Y - referencePoint.Y
+                Dim dz As Double = closestPoint.Z - referencePoint.Z
+                Dim alongCm As Double =
+                    dx * sourceAxisInBody.X +
+                    dy * sourceAxisInBody.Y +
+                    dz * sourceAxisInBody.Z
+                Dim sidewaysCm As Double =
+                    Math.Sqrt(Math.Max(
+                        0.0,
+                        distanceCm * distanceCm - alongCm * alongCm))
+                If sidewaysCm > 0.05 Then
+                    Continue For
+                End If
+            End If
             If distanceCm < nearestDistanceCm Then
                 nearestDistanceCm = distanceCm
                 nearestFace = candidate
             End If
         Next
+        If sourceAxisInBody IsNot Nothing Then
+            AddPerforationDiagnostic(
+                "  [AXIS FACE] 방향 불일치 제외=" &
+                axisRejectedCount.ToString() &
+                " / 선택 거리=" &
+                If(nearestFace Is Nothing,
+                   "선택 실패",
+                   (nearestDistanceCm * 10.0).ToString(
+                       "0.###",
+                       Globalization.CultureInfo.InvariantCulture) & "mm"))
+            If nearestFace Is Nothing Then
+                AddPerforationDiagnostic(
+                    "  [AXIS FACE SKIP] 관통축과 일치하는 " &
+                    "BODY 평면이 없어 잘못된 타공을 방지합니다.")
+            End If
+        End If
         Return nearestFace
     End Function
     Private Function CollectPlanarFacesForOccurrence(
@@ -2302,20 +2468,11 @@ Public Class PerforationForm
                     thicknessDirection =
                         boxDirections(minimumIndex).AsUnitVector()
                     estimatedThicknessCm = minimumLengthCm
-                    WritePerforationDiagnostic(
-                        "SHEET_DIRECTION | Body=" & bodyOccurrenceKey &
-                        " | EstimatedThicknessMm=" &
-                        (estimatedThicknessCm * 10.0).ToString(
-                            "0.000",
-                            Globalization.CultureInfo.InvariantCulture))
                 End If
             End If
         Catch ex As Exception
             thicknessDirection = Nothing
             estimatedThicknessCm = 0.0
-            WritePerforationDiagnostic(
-                "SHEET_DIRECTION_UNAVAILABLE | Body=" &
-                bodyOccurrenceKey & " | " & ex.Message)
         End Try
         Try
             Dim surfaceBodies As SurfaceBodies =
@@ -2483,16 +2640,18 @@ Public Class PerforationForm
         Return Nothing
     End Function
     Private Function FindNextTerminationFaceReference(
-    inventorApp As Inventor.Application,
-    keyManager As ReferenceKeyManager,
-    startFaceObject As Object,
-    holeCenter As Inventor.Point,
-    keyContext As Long
-) As FaceReferenceInfo
+        inventorApp As Inventor.Application,
+        keyManager As ReferenceKeyManager,
+        startFaceObject As Object,
+        holeCenter As Inventor.Point,
+        keyContext As Long,
+        Optional targetHoleDiameterMm As Double = 0.0,
+        Optional expectedThicknessCm As Double = 0.0
+    ) As FaceReferenceInfo
         If inventorApp Is Nothing OrElse
-       keyManager Is Nothing OrElse
-       startFaceObject Is Nothing OrElse
-       holeCenter Is Nothing Then
+           keyManager Is Nothing OrElse
+           startFaceObject Is Nothing OrElse
+           holeCenter Is Nothing Then
             Return Nothing
         End If
         Dim startPlane As Inventor.Plane = Nothing
@@ -2500,152 +2659,173 @@ Public Class PerforationForm
         Try
             If TypeOf startFaceObject Is FaceProxy Then
                 Dim faceProxy As FaceProxy =
-                DirectCast(
-                    startFaceObject,
-                    FaceProxy)
-                startPlane =
-                TryCast(
-                    faceProxy.Geometry,
-                    Inventor.Plane)
-                surfaceBody =
-                faceProxy.SurfaceBody
+                    DirectCast(startFaceObject, FaceProxy)
+                startPlane = TryCast(faceProxy.Geometry, Inventor.Plane)
+                surfaceBody = faceProxy.SurfaceBody
             ElseIf TypeOf startFaceObject Is Face Then
                 Dim nativeFace As Face =
-                DirectCast(
-                    startFaceObject,
-                    Face)
-                startPlane =
-                TryCast(
-                    nativeFace.Geometry,
-                    Inventor.Plane)
-                surfaceBody =
-                nativeFace.SurfaceBody
+                    DirectCast(startFaceObject, Face)
+                startPlane = TryCast(nativeFace.Geometry, Inventor.Plane)
+                surfaceBody = nativeFace.SurfaceBody
             End If
         Catch
             Return Nothing
         End Try
-        If startPlane Is Nothing OrElse
-       surfaceBody Is Nothing Then
+        If startPlane Is Nothing OrElse surfaceBody Is Nothing Then
             Return Nothing
         End If
         Dim rayStartPoint As Inventor.Point =
-        GetClosestPointOnFace(
-            startFaceObject,
-            holeCenter)
+            GetClosestPointOnFace(startFaceObject, holeCenter)
         If rayStartPoint Is Nothing Then
             Return Nothing
         End If
         Dim transientGeometry As TransientGeometry =
-        inventorApp.TransientGeometry
-        Dim normal As UnitVector =
-        startPlane.Normal
+            inventorApp.TransientGeometry
+        Dim normal As UnitVector = startPlane.Normal
         If normal Is Nothing Then
             Return Nothing
         End If
         Dim rayDirections As UnitVector() = {
-        transientGeometry.CreateUnitVector(
-            normal.X,
-            normal.Y,
-            normal.Z),
-        transientGeometry.CreateUnitVector(
-            -normal.X,
-            -normal.Y,
-            -normal.Z)
-    }
-        Dim nearestFaceObject As Object = Nothing
-        Dim nearestDistanceCm As Double =
-        Double.MaxValue
-        For Each rayDirection As UnitVector _
-        In rayDirections
-            Dim foundEntities As ObjectsEnumerator = Nothing
-            Dim locationPoints As ObjectsEnumerator = Nothing
-            Try
-                surfaceBody.FindUsingRay(
-                rayStartPoint,
-                rayDirection,
-                NEXT_FACE_RAY_RADIUS_CM,
-                foundEntities,
-                locationPoints,
-                False)
-            Catch
-                Continue For
-            End Try
-            If foundEntities Is Nothing OrElse
-           locationPoints Is Nothing Then
-                Continue For
+            transientGeometry.CreateUnitVector(normal.X, normal.Y, normal.Z),
+            transientGeometry.CreateUnitVector(-normal.X, -normal.Y, -normal.Z)
+        }
+        Dim rayStartPoints As New List(Of Inventor.Point) From {
+            rayStartPoint
+        }
+        If targetHoleDiameterMm > 0.0 Then
+            Dim deltaX As Double = rayStartPoint.X - holeCenter.X
+            Dim deltaY As Double = rayStartPoint.Y - holeCenter.Y
+            Dim deltaZ As Double = rayStartPoint.Z - holeCenter.Z
+            Dim normalDistanceCm As Double =
+                deltaX * normal.X +
+                deltaY * normal.Y +
+                deltaZ * normal.Z
+            deltaX -= normalDistanceCm * normal.X
+            deltaY -= normalDistanceCm * normal.Y
+            deltaZ -= normalDistanceCm * normal.Z
+            Dim radialDistanceCm As Double =
+                Math.Sqrt(deltaX * deltaX +
+                          deltaY * deltaY +
+                          deltaZ * deltaZ)
+            Dim targetRadiusCm As Double = targetHoleDiameterMm / 20.0
+            If radialDistanceCm > 0.01 AndAlso
+               radialDistanceCm < targetRadiusCm - 0.02 Then
+                Dim maximumOffsetCm As Double =
+                    targetRadiusCm - radialDistanceCm - 0.02
+                Dim lastOffsetCm As Double = 0.0
+                For Each preferredOffsetCm As Double In New Double() {0.05, 0.15}
+                    Dim offsetCm As Double =
+                        Math.Min(preferredOffsetCm, maximumOffsetCm)
+                    If offsetCm <= 0.01 OrElse
+                       offsetCm <= lastOffsetCm + 0.001 Then
+                        Continue For
+                    End If
+                    lastOffsetCm = offsetCm
+                    Dim probePoint As Inventor.Point =
+                        transientGeometry.CreatePoint(
+                            rayStartPoint.X + deltaX / radialDistanceCm * offsetCm,
+                            rayStartPoint.Y + deltaY / radialDistanceCm * offsetCm,
+                            rayStartPoint.Z + deltaZ / radialDistanceCm * offsetCm)
+                    Dim closestProbePoint As Inventor.Point =
+                        GetClosestPointOnFace(startFaceObject, probePoint)
+                    If closestProbePoint Is Nothing Then
+                        Continue For
+                    End If
+                    If closestProbePoint.DistanceTo(probePoint) <= 0.005 Then
+                        rayStartPoints.Add(probePoint)
+                    End If
+                Next
             End If
-            Dim resultCount As Integer =
-            Math.Min(
-                foundEntities.Count,
-                locationPoints.Count)
-            For resultIndex As Integer = 1 _
-            To resultCount
-                Dim intersectionPoint As Inventor.Point = Nothing
+        End If
+        For Each currentRayStart As Inventor.Point In rayStartPoints
+            Dim nearestFaceObject As Object = Nothing
+            Dim nearestDistanceCm As Double = Double.MaxValue
+            For Each rayDirection As UnitVector In rayDirections
+                Dim foundEntities As ObjectsEnumerator = Nothing
+                Dim locationPoints As ObjectsEnumerator = Nothing
                 Try
-                    intersectionPoint =
-                    TryCast(
-                        locationPoints.Item(resultIndex),
-                        Inventor.Point)
-                Catch
-                    intersectionPoint = Nothing
-                End Try
-                If intersectionPoint Is Nothing Then
-                    Continue For
-                End If
-                Dim distanceCm As Double
-                Try
-                    distanceCm =
-                    rayStartPoint.DistanceTo(
-                        intersectionPoint)
+                    surfaceBody.FindUsingRay(
+                        currentRayStart,
+                        rayDirection,
+                        NEXT_FACE_RAY_RADIUS_CM,
+                        foundEntities,
+                        locationPoints,
+                        False)
                 Catch
                     Continue For
                 End Try
-                If distanceCm <=
-               NEXT_FACE_IGNORE_DISTANCE_CM Then
+                If foundEntities Is Nothing OrElse
+                   locationPoints Is Nothing Then
                     Continue For
                 End If
-                Dim intersectedEntity As Object = Nothing
-                Try
-                    intersectedEntity =
-                    foundEntities.Item(
-                        resultIndex)
-                Catch
-                    intersectedEntity = Nothing
-                End Try
-                If Not IsFaceObject(
-                intersectedEntity) Then
-                    Continue For
-                End If
-                If distanceCm <
-               nearestDistanceCm Then
-                    nearestDistanceCm =
-                    distanceCm
-                    nearestFaceObject =
-                    intersectedEntity
-                End If
+                Dim resultCount As Integer =
+                    Math.Min(foundEntities.Count, locationPoints.Count)
+                For resultIndex As Integer = 1 To resultCount
+                    Dim intersectionPoint As Inventor.Point = Nothing
+                    Dim intersectedEntity As Object = Nothing
+                    Try
+                        intersectionPoint = TryCast(
+                            locationPoints.Item(resultIndex),
+                            Inventor.Point)
+                        intersectedEntity = foundEntities.Item(resultIndex)
+                    Catch
+                        Continue For
+                    End Try
+                    If intersectionPoint Is Nothing OrElse
+                       Not IsPlanarFaceObject(intersectedEntity) Then
+                        Continue For
+                    End If
+                    Dim distanceCm As Double
+                    Try
+                        distanceCm = currentRayStart.DistanceTo(intersectionPoint)
+                    Catch
+                        Continue For
+                    End Try
+                    If distanceCm <= NEXT_FACE_IGNORE_DISTANCE_CM Then
+                        Continue For
+                    End If
+                    Dim endPlane As Inventor.Plane = Nothing
+                    Try
+                        If TypeOf intersectedEntity Is FaceProxy Then
+                            endPlane = TryCast(
+                                DirectCast(intersectedEntity, FaceProxy).Geometry,
+                                Inventor.Plane)
+                        ElseIf TypeOf intersectedEntity Is Face Then
+                            endPlane = TryCast(
+                                DirectCast(intersectedEntity, Face).Geometry,
+                                Inventor.Plane)
+                        End If
+                    Catch
+                        Continue For
+                    End Try
+                    If endPlane Is Nothing OrElse
+                       Math.Abs(normal.DotProduct(endPlane.Normal)) < 0.999 Then
+                        Continue For
+                    End If
+                    If expectedThicknessCm > 0.0 AndAlso
+                       Math.Abs(distanceCm - expectedThicknessCm) > 0.05 Then
+                        Continue For
+                    End If
+                    If distanceCm < nearestDistanceCm Then
+                        nearestDistanceCm = distanceCm
+                        nearestFaceObject = intersectedEntity
+                    End If
+                Next
             Next
+            If nearestFaceObject IsNot Nothing Then
+                Dim terminationInfo As FaceReferenceInfo =
+                    CreateFaceReferenceInfo(
+                        keyManager,
+                        nearestFaceObject,
+                        keyContext,
+                        "TERMINATION_FACE")
+                If terminationInfo IsNot Nothing Then
+                    terminationInfo.RayDistanceCm = nearestDistanceCm
+                    Return terminationInfo
+                End If
+            End If
         Next
-        If nearestFaceObject Is Nothing Then
-            WritePerforationDiagnostic(
-                "RAY_RESULT | 종료 면 검출 실패")
-            Return Nothing
-        End If
-        WritePerforationDiagnostic(
-            "RAY_RESULT | 종료 면 검출 성공" &
-            " | DistanceMm=" &
-            (nearestDistanceCm * 10.0).ToString(
-                "0.000",
-                Globalization.CultureInfo.InvariantCulture))
-        Dim terminationInfo As FaceReferenceInfo =
-            CreateFaceReferenceInfo(
-                keyManager,
-                nearestFaceObject,
-                keyContext,
-                "TERMINATION_FACE")
-        If terminationInfo IsNot Nothing Then
-            terminationInfo.RayDistanceCm = nearestDistanceCm
-        End If
-        Return terminationInfo
+        Return Nothing
     End Function
     Private Function IsFaceObject(
     inputObject As Object
@@ -2721,8 +2901,6 @@ Public Class PerforationForm
         If keyManager Is Nothing OrElse
            referenceKeySource Is Nothing OrElse
            referenceKeySource.Length = 0 Then
-            WritePerforationDiagnostic(
-                "BIND_INVALID_INPUT | Context=" & keyContext.ToString())
             Return Nothing
         End If
         Try
@@ -2748,19 +2926,7 @@ Public Class PerforationForm
                     End If
                 Next
             End If
-            WritePerforationDiagnostic(
-                "BIND_NO_FACE | Context=" & keyContext.ToString() &
-                " | KeyLength=" & referenceKey.Length.ToString() &
-                " | ResultType=" &
-                If(boundObject Is Nothing,
-                   "Nothing",
-                   TypeName(boundObject)) &
-                " | MatchType=" &
-                Convert.ToString(matchType))
         Catch ex As Exception
-            WritePerforationDiagnostic(
-                "BIND_EXCEPTION | Context=" & keyContext.ToString() &
-                " | " & ex.ToString())
             Return Nothing
         End Try
         Return Nothing
@@ -2951,10 +3117,6 @@ Public Class PerforationForm
                 "/" &
                 groups.Count.ToString() &
                 ")")
-                TracePerforationHoleGroup(
-                    keyManager,
-                    group,
-                    "BEFORE_SKETCH")
                 Dim prepareError As String =
                 String.Empty
                 If Not PrepareAssemblyHoleSketchForGroup(
@@ -2973,21 +3135,12 @@ Public Class PerforationForm
                             prepareError),
                         "원인 미확인",
                         prepareError))
-                    WritePerforationDiagnostic(
-                        "SKETCH_FAILED | " &
-                        GetHoleGroupDisplayName(group) &
-                        " | " & prepareError)
                     Throw New InvalidOperationException(
                     "Assembly Hole Sketch 준비에 실패했습니다." &
                     vbCrLf &
                     prepareError)
                 End If
-                TracePerforationHoleGroup(
-                    keyManager,
-                    group,
-                                       "AFTER_SKETCH")
             Next
-            MarkPerforationPerformance("ALL_HOLE_SKETCH_PREPARATION")
             For groupIndex As Integer = 0 _
             To groups.Count - 1
                 Dim group As HoleGroupInfo =
@@ -3004,10 +3157,6 @@ Public Class PerforationForm
                group.PreparedHoleCenters.Count = 0 Then
                     Continue For
                 End If
-                TracePerforationHoleGroup(
-                    keyManager,
-                    group,
-                    "BEFORE_HOLE")
                 Dim groupError As String =
                 String.Empty
                 Dim holeFeature As HoleFeature =
@@ -3028,18 +3177,11 @@ Public Class PerforationForm
                             groupError),
                         "알 수 없는 오류",
                         groupError))
-                    WritePerforationDiagnostic(
-                        "HOLE_FAILED | " &
-                        GetHoleGroupDisplayName(group) &
-                        " | " & groupError)
                     Throw New InvalidOperationException(
                     "Assembly Hole 생성에 실패했습니다." &
                     vbCrLf &
                     groupError)
                 End If
-                WritePerforationDiagnostic(
-                    "HOLE_CREATED | " &
-                    GetHoleGroupDisplayName(group))
                 Dim featureName As String =
                 GetAvailableGroupHoleFeatureName(
                     assemblyDefinition,
@@ -3072,7 +3214,6 @@ Public Class PerforationForm
                 summary.CreatedCenterCount +=
                 actualCreatedCenterCount
             Next
-            MarkPerforationPerformance("ALL_HOLE_FEATURES_AND_METADATA")
             AdvanceProgressSafe(
             progressBar,
             "Assembly Hole 생성을 마무리하고 있습니다...")
@@ -3159,6 +3300,32 @@ In group.CenterLinks
         centerLink)
                 preparedSketchPoints.Add(
         sketchPoint)
+                Try
+                    Dim actualModelPoint As Inventor.Point =
+                        sketch.SketchToModelSpace(
+                            sketchPoint.Geometry)
+                    Dim projectionDistanceMm As Double =
+                        actualModelPoint.DistanceTo(
+                            centerLink.ModelPoint) * 10.0
+                    AddPerforationDiagnostic(
+                        "[SKETCH] Source=" &
+                        centerLink.SourceOccurrencePath &
+                        " / Target BODY=" &
+                        DiagnosticPointMm(centerLink.ModelPoint) &
+                        " / Sketch XY=" &
+                        DiagnosticPoint2dMm(sketchPoint.Geometry) &
+                        " / Actual BODY=" &
+                        DiagnosticPointMm(actualModelPoint) &
+                        " / 투영 거리=" &
+                        projectionDistanceMm.ToString(
+                            "0.###",
+                            Globalization.CultureInfo.InvariantCulture) &
+                        " mm")
+                Catch ex As Exception
+                    AddPerforationDiagnostic(
+                        "[SKETCH] 실제 좌표 확인 실패: " &
+                        ex.Message)
+                End Try
             Next
             If holeCenters.Count = 0 Then
                 Throw New InvalidOperationException(
@@ -3237,7 +3404,9 @@ In group.CenterLinks
                     keyManager,
                     currentStartFace,
                     group.PreparedCenterLinks(0).ModelPoint,
-                    group.FaceKeyContext)
+                    group.FaceKeyContext,
+                    group.HoleDiameterMm,
+                    group.TerminationRayDistanceCm)
             If refreshedEnd Is Nothing Then
                 errorMessage = "현재 형상에서 종료 면을 재검출하지 못했습니다."
                 Return False
@@ -3245,13 +3414,6 @@ In group.CenterLinks
             Dim differenceMm As Double =
                 Math.Abs(refreshedEnd.RayDistanceCm -
                          group.TerminationRayDistanceCm) * 10.0
-            WritePerforationDiagnostic(
-                "TERMINATION_RECOVERY_DISTANCE | OriginalMm=" &
-                (group.TerminationRayDistanceCm * 10.0).ToString("0.000") &
-                " | CurrentMm=" &
-                (refreshedEnd.RayDistanceCm * 10.0).ToString("0.000") &
-                " | DifferenceMm=" &
-                differenceMm.ToString("0.000"))
             If differenceMm > 0.2 Then
                 errorMessage =
                     "재검출 종료 면의 거리가 원래 면과 0.2mm를 초과하여 다릅니다."
@@ -3273,15 +3435,9 @@ In group.CenterLinks
             group.TerminationFaceKey = refreshedEnd.FaceKey
             group.TerminationRayDistanceCm = refreshedEnd.RayDistanceCm
             recoveredFace = currentEndFace
-            WritePerforationDiagnostic(
-                "TERMINATION_RECOVERY_OK | " &
-                GetHoleGroupDisplayName(group))
             Return True
         Catch ex As Exception
             errorMessage = ex.Message
-            WritePerforationDiagnostic(
-                "TERMINATION_RECOVERY_EXCEPTION | " &
-                ex.ToString())
             Return False
         End Try
     End Function
@@ -3331,9 +3487,6 @@ In group.CenterLinks
             group.TerminationFaceReferenceKey,
             group.TerminationFaceKeyContext)
         If terminationFaceObject Is Nothing Then
-            WritePerforationDiagnostic(
-                "TERMINATION_RECOVERY_START | " &
-                GetHoleGroupDisplayName(group))
             Dim recoveryError As String = String.Empty
             If Not TryRecoverTerminationFaceForGroup(
                 inventorApp,
@@ -3345,9 +3498,6 @@ In group.CenterLinks
                     "저장된 ReferenceKey로 종료 면을 찾지 못했고 재검색도 실패했습니다." &
                     vbCrLf &
                     recoveryError
-                WritePerforationDiagnostic(
-                    "TERMINATION_RECOVERY_FAILED | " &
-                    recoveryError)
                 Return Nothing
             End If
         End If
@@ -3389,8 +3539,22 @@ In group.CenterLinks
         If EnsureOnlyTargetHoleParticipants(
         holeFeature,
         group.TargetOccurrences) Then
+            AddPerforationDiagnostic(
+                "[HOLE CREATED] Ø" &
+                group.HoleDiameterMm.ToString(
+                    "0.###",
+                    Globalization.CultureInfo.InvariantCulture) &
+                " / Target BODY=" &
+                group.BodyOccurrenceKey &
+                " / Participant=" &
+                group.TargetOccurrences.Count.ToString() &
+                " / 중심=" &
+                group.PreparedHoleCenters.Count.ToString())
             Return holeFeature
         End If
+        AddPerforationDiagnostic(
+            "[HOLE FAILED] Participant 확정 실패 / " &
+            group.BodyOccurrenceKey)
         errorMessage =
         "Hole은 생성됐지만 대상 BODY Participant를 확정하지 못했습니다."
         Dim participantCleanupError As String =
@@ -4620,6 +4784,67 @@ In group.CenterLinks
                 "기존 Hole 지름과 현재 HOLE SIZE가 다릅니다."
                 Continue For
             End If
+
+            ' [PERFORATION RE-RUN FIX]
+            ' 기존 Hole로 인해 Face 형상이 달라져도,
+            ' 동일 Source / 동일 지름 / 동일 BODY Part / 동일 Sketch 중심이면
+            ' 기존 Hole을 재사용합니다.
+            '
+            ' 기존 Hole의 시작 면은 실제 타공 때문에 경계가 변경될 수 있으므로
+            ' 위치가 동일할 때에는 새 Face 검색 결과보다 기존 연결정보를 우선합니다.
+            Dim stableTarget2d As Point2d = Nothing
+            Dim stableCurrent2d As Point2d = Nothing
+
+            If candidate.HoleFeature IsNot Nothing AndAlso
+               candidate.Sketch IsNot Nothing AndAlso
+               candidate.SketchPoint IsNot Nothing AndAlso
+               HoleFeatureContainsParticipant(
+                   candidate.HoleFeature,
+                   group.BodyOccurrenceKey) Then
+
+                Try
+                    stableTarget2d =
+                        candidate.Sketch.ModelToSketchSpace(
+                            centerLink.ModelPoint)
+
+                    stableCurrent2d =
+                        candidate.SketchPoint.Geometry
+                Catch
+                    stableTarget2d = Nothing
+                    stableCurrent2d = Nothing
+                End Try
+
+                If stableTarget2d IsNot Nothing AndAlso
+                   stableCurrent2d IsNot Nothing Then
+
+                    Dim stableDistanceCm As Double =
+                        GetPoint2dDistance(
+                            stableCurrent2d,
+                            stableTarget2d)
+
+                    If stableDistanceCm <=
+                       DUPLICATE_HOLE_POINT_TOLERANCE_CM Then
+
+                        matchedPoint = candidate
+
+                        AddPerforationDiagnostic(
+                            "[SYNC EXISTING STABLE] " &
+                            centerLink.SourceOccurrencePath &
+                            " / 기존 Feature=" &
+                            candidate.FeatureName &
+                            " / Sketch XY 오차=" &
+                            (stableDistanceCm * 10.0).ToString(
+                                "0.###",
+                                Globalization.CultureInfo.InvariantCulture) &
+                            "mm / 기존 Hole 유지")
+
+                        Return True
+                    End If
+                End If
+            End If
+
+            ' 실제 Sketch 위치가 다르면 기존 Face 비교를 계속 수행합니다.
+            ' 정상적인 위치 이동 및 HOLE SIZE 변경 흐름을 보호합니다.
             Dim sameStartFace As Boolean =
             StoredFaceMatchesCurrentFace(
                 bodyKeyManager,
@@ -4742,6 +4967,15 @@ In group.CenterLinks
         Dim managedPoints As List(Of ManagedHolePointInfo) =
         BuildManagedHolePointIndex(
             assemblyDocument)
+        AddPerforationDiagnostic(
+            "[SYNC INDEX] 기존 관리 중심=" &
+            managedPoints.Count.ToString() &
+            " / 현재 간섭 Source=" &
+            currentInterferingSourcePaths.Count.ToString() &
+            " / 현재 타공 그룹=" &
+            holeGroups.Count.ToString() &
+            " / 삭제 허용=" &
+            allowDeleteMissingManagedPoints.ToString())
         If managedPoints.Count = 0 Then
             Return pendingUpdates
         End If
@@ -4785,6 +5019,18 @@ In group.CenterLinks
                     incompatibilityReason)
                 If Not matchedExistingPoint Then
                     If sourceLinkedPoint Is Nothing Then
+                        AddPerforationDiagnostic(
+                            "[SYNC SOURCE UNMATCHED] " &
+                            centerLink.SourceOccurrencePath &
+                            " / HOLE SIZE=" &
+                            group.HoleDiameterMm.ToString(
+                                "0.###",
+                                Globalization.CultureInfo.InvariantCulture) &
+                            " / 기존 관리 중심 전체=" &
+                            managedPoints.Count.ToString() &
+                            " / Source ReferenceKey 존재=" &
+                            (Not String.IsNullOrWhiteSpace(
+                                centerLink.SourceOccurrenceReferenceKey)).ToString())
                         remainingNewCenters.Add(
                         centerLink)
                         Continue For
@@ -4808,11 +5054,24 @@ In group.CenterLinks
                         incompatibilityReason))
                     remainingNewCenters.Add(
                     centerLink)
+                    AddPerforationDiagnostic(
+                        "[EXISTING HOLE REPLACE] " &
+                        centerLink.SourceOccurrencePath &
+                        " / 사유=" & incompatibilityReason)
                     Continue For
                 End If
                 Dim matchedUsageKey As String =
                 GetManagedPointUsageKey(
                     matchedPoint)
+                AddPerforationDiagnostic(
+                    "[SYNC MATCHED] " &
+                    centerLink.SourceOccurrencePath &
+                    " / 기존 Feature=" &
+                    matchedPoint.FeatureName &
+                    " / 기존 LinkId=" &
+                    matchedPoint.LinkId &
+                    " / 기존 중심 Source=" &
+                    matchedPoint.SourceOccurrencePath)
                 If Not String.IsNullOrWhiteSpace(
                 matchedUsageKey) Then
                     handledManagedPointKeys.Add(
@@ -4850,6 +5109,13 @@ In group.CenterLinks
                 If pointDistanceCm <=
                DUPLICATE_HOLE_POINT_TOLERANCE_CM Then
                     summary.UnchangedExistingCenterCount += 1
+                    AddPerforationDiagnostic(
+                        "[EXISTING HOLE SAME] " &
+                        centerLink.SourceOccurrencePath &
+                        " / Sketch XY=" &
+                        DiagnosticPoint2dMm(currentPoint2d) &
+                        " / 요청 XY=" &
+                        DiagnosticPoint2dMm(targetPoint2d))
                     Continue For
                 End If
                 pendingUpdates.Add(
@@ -4963,9 +5229,25 @@ In group.CenterLinks
                         Continue For
                     End If
                 End If
+                AddPerforationDiagnostic(
+                    "[EXISTING HOLE KEEP / 미이동] " &
+                    managedPoint.SourceOccurrencePath &
+                    " / 현재 간섭 Source이나 기존 Sketch 면·좌표 조건 불일치")
                 Continue For
             End If
+            AddPerforationDiagnostic(
+                "[SYNC MISSING SOURCE] " &
+                managedPoint.SourceOccurrencePath &
+                " / Feature=" &
+                managedPoint.FeatureName &
+                " / 기존 LinkId=" &
+                managedPoint.LinkId &
+                " / 삭제 허용=" &
+                allowDeleteMissingManagedPoints.ToString())
             If Not allowDeleteMissingManagedPoints Then
+                AddPerforationDiagnostic(
+                    "[EXISTING HOLE KEEP / 삭제 제한] " &
+                    managedPoint.SourceOccurrencePath)
                 Continue For
             End If
             Dim storedSourceObject As Object =
@@ -5166,6 +5448,17 @@ In group.CenterLinks
                     "Sketch 구속으로 인해 요청 위치까지 이동하지 못했습니다.")
                 End If
                 summary.UpdatedExistingCenterCount += 1
+                AddPerforationDiagnostic(
+                    "[EXISTING HOLE MOVED] " &
+                    pendingUpdate.DisplayName &
+                    " / XY=" &
+                    DiagnosticPoint2dMm(actualPoint2d) &
+                    " / 잔여 오차=" &
+                    (remainingDistanceCm * 10.0).
+                        ToString(
+                            "0.###",
+                            Globalization.CultureInfo.InvariantCulture) &
+                    " mm")
             Catch ex As Exception
                 Throw New InvalidOperationException(
                 "기존 Hole SketchPoint 이동에 실패했습니다." &
@@ -5213,6 +5506,8 @@ In group.CenterLinks
         pendingUpdates.Count > 0 OrElse
         hasNewHoleCenters
         If Not hasModelChanges Then
+            AddPerforationDiagnostic(
+                "[NO CHANGE] 신규 Hole 및 기존 Hole 변경 대상 없음")
             Return
         End If
         Dim oldScreenUpdating As Boolean =
@@ -5536,17 +5831,29 @@ In group.CenterLinks
             End If
             If Not IsTargetInterferencePart(
                 occurrence) Then
+                m_diagnosticFilteredCount += 1
+                If m_diagnosticFilteredCount <= 50 Then
+                    AddPerforationDiagnostic(
+                        "[FILTER SKIP] " & occurrenceKey &
+                        " / File=" & GetOccurrenceFileName(occurrence))
+                End If
                 Return
             End If
             If Not CouldOverlapBodyRange(
                 bodyRangeBox,
                 occurrence) Then
+                AddPerforationDiagnostic(
+                    "[RANGEBOX SKIP] " & occurrenceKey &
+                    " / File=" & GetOccurrenceFileName(occurrence))
                 Return
             End If
             targetKeys.Add(
                 occurrenceKey)
             targetOccurrences.Add(
                 occurrence)
+            AddPerforationDiagnostic(
+                "[CANDIDATE OK] " & occurrenceKey &
+                " / File=" & GetOccurrenceFileName(occurrence))
             Return
         End If
         If documentType <>
@@ -6461,8 +6768,36 @@ In group.CenterLinks
                     Drawing.FontStyle.Regular)
             confirmButton.DialogResult =
                 WinForms.DialogResult.OK
-            bottomPanel.Controls.Add(
-                confirmButton)
+            Dim copyButton As New WinForms.Button()
+            copyButton.Text = "진단 로그 복사"
+            copyButton.Visible = ENABLE_PERFORATION_DIAGNOSTIC
+            copyButton.Dock = WinForms.DockStyle.Right
+            copyButton.Width = 140
+            copyButton.BackColor = ButtonBackColor
+            copyButton.ForeColor = Drawing.Color.White
+            copyButton.FlatStyle = WinForms.FlatStyle.Flat
+            copyButton.FlatAppearance.BorderSize = 0
+            copyButton.Font =
+                New Drawing.Font(
+                    "맑은 고딕",
+                    9.75F,
+                    Drawing.FontStyle.Regular)
+            AddHandler copyButton.Click,
+                Sub()
+                    Try
+                        WinForms.Clipboard.SetText(resultTextBox.Text)
+                        copyButton.Text = "복사 완료"
+                    Catch ex As Exception
+                        WinForms.MessageBox.Show(
+                            resultForm,
+                            "클립보드 복사 실패: " & ex.Message,
+                            "Perforation",
+                            WinForms.MessageBoxButtons.OK,
+                            WinForms.MessageBoxIcon.Warning)
+                    End Try
+                End Sub
+            bottomPanel.Controls.Add(copyButton)
+            bottomPanel.Controls.Add(confirmButton)
             resultForm.Controls.Add(
                 resultTextBox)
             resultForm.Controls.Add(
