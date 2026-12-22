@@ -15,7 +15,6 @@ Public Class PerforationForm
     "PANEL_MOUNT",
     "PANEL_MOUNTING_UNION",
     "TUBE_SOCKET_WELD_CONNECTOR",
-    "SLEEVE",
     "MACHINING_CONNECTOR"
 }
     Private Const DUPLICATE_HOLE_POINT_TOLERANCE_CM As Double = 0.01
@@ -318,9 +317,20 @@ Public Class PerforationForm
     Private Const OPTIMIZE_TOP_BEFORE_ANALYSIS As Boolean = True
     Private Const OPTIMIZE_TOP_AFTER_RESTORE As Boolean = True
     Private Const OPTIMIZE_BODY_AFTER_RESTORE As Boolean = True
+    ' 배포용 False / 개발 및 문제 분석용 True
+#Const PERFORATION_DIAGNOSTIC_BUILD = False
+
+#If PERFORATION_DIAGNOSTIC_BUILD Then
+    Private Const ENABLE_PERFORATION_DIAGNOSTIC As Boolean = True
+#Else
     Private Const ENABLE_PERFORATION_DIAGNOSTIC As Boolean = False
+#End If
+
     Private m_perforationDiagnostic As StringBuilder = Nothing
     Private m_diagnosticFilteredCount As Integer = 0
+
+    ' 진단 OFF 시 함수 호출과 전달 인수 계산 자체를 생략한다.
+    <System.Diagnostics.Conditional("PERFORATION_DIAGNOSTIC_BUILD")>
     Private Sub AddPerforationDiagnostic(message As String)
         If Not ENABLE_PERFORATION_DIAGNOSTIC OrElse
            m_perforationDiagnostic Is Nothing Then
@@ -582,7 +592,7 @@ Public Class PerforationForm
                 Dim perforationWatch As System.Diagnostics.Stopwatch =
                     System.Diagnostics.Stopwatch.StartNew()
                 reportText =
-                    BuildInterferenceReport(
+                    BuildInterferenceReportWithRigidBody(
                         inventorApp,
                         assemblyDocument,
                         selectedOccurrence
@@ -636,6 +646,409 @@ Public Class PerforationForm
         End If
         ShowInterferenceResultDialog(
             reportText & GetPerforationDiagnosticReport())
+    End Sub
+    Private Function BuildInterferenceReportWithRigidBody(
+        inventorApp As Inventor.Application,
+        assemblyDocument As AssemblyDocument,
+        selectedBodyAssembly As ComponentOccurrence
+    ) As String
+        Dim assemblyDefinition As AssemblyComponentDefinition =
+            assemblyDocument.ComponentDefinition
+        Dim bodyDocument As AssemblyDocument =
+            TryCast(
+                selectedBodyAssembly.Definition.Document,
+                AssemblyDocument)
+        If bodyDocument Is Nothing Then
+            Throw New InvalidOperationException(
+                "BODY Assembly 문서를 가져오지 못했습니다.")
+        End If
+        Dim bodyPath As String =
+            GetOccurrencePathKey(selectedBodyAssembly)
+        Dim originalStates As New List(Of KeyValuePair(Of String, Boolean))()
+        Dim topVisibilityStates As New List(Of KeyValuePair(Of String, Boolean))()
+        Dim bodyVisibilityStates As New List(Of KeyValuePair(Of String, Boolean))()
+        Dim restoreErrors As New List(Of String)()
+        Dim flexibleRestoreRequired As Boolean = False
+        Dim visibilityRestoreRequired As Boolean = False
+        Dim operationError As Exception = Nothing
+        Dim result As String = String.Empty
+        Try
+            CollectBodyFlexibleStates(
+                selectedBodyAssembly,
+                originalStates)
+            CollectBodyVisibilityStates(
+                selectedBodyAssembly,
+                topVisibilityStates)
+            For Each occurrence As ComponentOccurrence _
+                In bodyDocument.ComponentDefinition.Occurrences
+                CollectBodyVisibilityStates(
+                    occurrence,
+                    bodyVisibilityStates)
+            Next
+            visibilityRestoreRequired = True
+            For index As Integer = originalStates.Count - 1 To 0 Step -1
+                Dim state = originalStates(index)
+                If Not state.Value Then Continue For
+                flexibleRestoreRequired = True
+                Dim currentOccurrence As ComponentOccurrence =
+                    FindFlexibleStateOccurrence(
+                        assemblyDefinition,
+                        state.Key)
+                If currentOccurrence Is Nothing Then
+                    Throw New InvalidOperationException(
+                        "가변 해제 대상 Assembly를 찾지 못했습니다." &
+                        vbCrLf & state.Key)
+                End If
+                If currentOccurrence.Flexible Then
+                    currentOccurrence.Flexible = False
+                End If
+            Next
+            If flexibleRestoreRequired Then
+                assemblyDocument.Update2(True)
+            End If
+            For Each state In originalStates
+                Dim currentOccurrence As ComponentOccurrence =
+                    FindFlexibleStateOccurrence(
+                        assemblyDefinition,
+                        state.Key)
+                If currentOccurrence Is Nothing OrElse
+                   currentOccurrence.Flexible Then
+                    Throw New InvalidOperationException(
+                        "BODY Assembly 가변 해제 실패" &
+                        vbCrLf & state.Key)
+                End If
+            Next
+            Dim visibilityErrors As New List(Of String)()
+            ApplyBodyVisibilityStates(
+                bodyDocument.ComponentDefinition,
+                bodyVisibilityStates,
+                False,
+                visibilityErrors)
+            ApplyBodyVisibilityStates(
+                assemblyDefinition,
+                topVisibilityStates,
+                False,
+                visibilityErrors)
+            VerifyBodyVisibilityStates(
+                bodyDocument.ComponentDefinition,
+                bodyVisibilityStates,
+                False,
+                visibilityErrors)
+            VerifyBodyVisibilityStates(
+                assemblyDefinition,
+                topVisibilityStates,
+                False,
+                visibilityErrors)
+            If visibilityErrors.Count > 0 Then
+                Throw New InvalidOperationException(
+                    "BODY 가시성 활성화에 실패했습니다." &
+                    vbCrLf &
+                    String.Join(vbCrLf, visibilityErrors))
+            End If
+            selectedBodyAssembly =
+                FindOccurrenceByPathInAssembly(
+                    assemblyDefinition,
+                    bodyPath)
+            If selectedBodyAssembly Is Nothing Then
+                Throw New InvalidOperationException(
+                    "BODY Assembly를 다시 찾지 못했습니다.")
+            End If
+            result =
+                BuildInterferenceReport(
+                    inventorApp,
+                    assemblyDocument,
+                    selectedBodyAssembly)
+        Catch ex As Exception
+            operationError = ex
+        Finally
+            If flexibleRestoreRequired Then
+                Try
+                    RestoreBodyFlexibleStates(
+                        assemblyDocument,
+                        originalStates,
+                        restoreErrors)
+                Catch ex As Exception
+                    restoreErrors.Add(
+                        "가변 상태 복원 실패: " & ex.Message)
+                End Try
+            End If
+            If visibilityRestoreRequired Then
+                ApplyBodyVisibilityStates(
+                    bodyDocument.ComponentDefinition,
+                    bodyVisibilityStates,
+                    True,
+                    restoreErrors)
+                ApplyBodyVisibilityStates(
+                    assemblyDefinition,
+                    topVisibilityStates,
+                    True,
+                    restoreErrors)
+                VerifyBodyVisibilityStates(
+                    bodyDocument.ComponentDefinition,
+                    bodyVisibilityStates,
+                    True,
+                    restoreErrors)
+                VerifyBodyVisibilityStates(
+                    assemblyDefinition,
+                    topVisibilityStates,
+                    True,
+                    restoreErrors)
+            End If
+        End Try
+        If restoreErrors.Count > 0 Then
+            Dim restoreMessage As String =
+                "BODY 가변 또는 가시성 상태 복원에 실패했습니다." &
+                vbCrLf &
+                String.Join(vbCrLf, restoreErrors)
+            If operationError IsNot Nothing Then
+                restoreMessage &=
+                    vbCrLf & vbCrLf &
+                    operationError.Message
+            End If
+            Throw New InvalidOperationException(
+                restoreMessage,
+                operationError)
+        End If
+        If operationError IsNot Nothing Then
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.
+                Capture(operationError).Throw()
+        End If
+        Return result
+    End Function
+    Private Sub CollectBodyFlexibleStates(
+        occurrence As ComponentOccurrence,
+        originalStates As List(Of KeyValuePair(Of String, Boolean))
+    )
+        If occurrence Is Nothing Then Return
+        If occurrence.Suppressed Then Return
+        If occurrence.DefinitionDocumentType <>
+           DocumentTypeEnum.kAssemblyDocumentObject Then
+            Return
+        End If
+        Dim occurrencePath As String =
+            GetOccurrencePathKey(occurrence)
+        If String.IsNullOrWhiteSpace(occurrencePath) Then
+            Throw New InvalidOperationException(
+                "가변 상태 저장 대상의 Occurrence 경로를 확인하지 못했습니다.")
+        End If
+        Dim occurrenceProxy As ComponentOccurrenceProxy =
+            TryCast(occurrence, ComponentOccurrenceProxy)
+        If occurrenceProxy IsNot Nothing Then
+            Dim nativeOccurrence As ComponentOccurrence =
+                occurrenceProxy.NativeObject
+            If nativeOccurrence Is Nothing Then
+                Throw New InvalidOperationException(
+                    "Native Assembly Occurrence를 확인하지 못했습니다." &
+                    vbCrLf & occurrencePath)
+            End If
+            originalStates.Add(
+                New KeyValuePair(Of String, Boolean)(
+                    "NATIVE|" & occurrencePath,
+                    nativeOccurrence.Flexible))
+        End If
+        originalStates.Add(
+            New KeyValuePair(Of String, Boolean)(
+                occurrencePath,
+                occurrence.Flexible))
+        For Each childOccurrence As ComponentOccurrence _
+            In occurrence.SubOccurrences
+            CollectBodyFlexibleStates(
+                childOccurrence,
+                originalStates)
+        Next
+    End Sub
+    Private Function FindFlexibleStateOccurrence(
+        assemblyDefinition As AssemblyComponentDefinition,
+        stateKey As String
+    ) As ComponentOccurrence
+        If assemblyDefinition Is Nothing OrElse
+           String.IsNullOrWhiteSpace(stateKey) Then
+            Return Nothing
+        End If
+        Const nativePrefix As String = "NATIVE|"
+        Dim useNative As Boolean =
+            stateKey.StartsWith(
+                nativePrefix,
+                StringComparison.OrdinalIgnoreCase)
+        Dim occurrencePath As String =
+            If(useNative,
+               stateKey.Substring(nativePrefix.Length),
+               stateKey)
+        Dim occurrence As ComponentOccurrence =
+            FindOccurrenceByPathInAssembly(
+                assemblyDefinition,
+                occurrencePath)
+        If occurrence Is Nothing Then Return Nothing
+        If useNative Then
+            Dim occurrenceProxy As ComponentOccurrenceProxy =
+                TryCast(occurrence, ComponentOccurrenceProxy)
+            If occurrenceProxy Is Nothing Then Return Nothing
+            Return occurrenceProxy.NativeObject
+        End If
+        Return occurrence
+    End Function
+    Private Sub CollectBodyVisibilityStates(
+        occurrence As ComponentOccurrence,
+        originalStates As List(Of KeyValuePair(Of String, Boolean))
+    )
+        If occurrence Is Nothing Then Return
+        If occurrence.Suppressed Then Return
+        Dim documentType As DocumentTypeEnum =
+            occurrence.DefinitionDocumentType
+        Dim isAssembly As Boolean =
+            documentType = DocumentTypeEnum.kAssemblyDocumentObject
+        If Not isAssembly AndAlso
+           documentType <> DocumentTypeEnum.kPartDocumentObject Then
+            Return
+        End If
+        Dim occurrencePath As String =
+            GetOccurrencePathKey(occurrence)
+        If String.IsNullOrWhiteSpace(occurrencePath) Then
+            Throw New InvalidOperationException(
+                "가시성 상태 저장 대상의 경로를 확인하지 못했습니다.")
+        End If
+        Dim occurrenceProxy As ComponentOccurrenceProxy =
+            TryCast(occurrence, ComponentOccurrenceProxy)
+        If occurrenceProxy IsNot Nothing Then
+            Dim nativeOccurrence As ComponentOccurrence =
+                occurrenceProxy.NativeObject
+            If nativeOccurrence Is Nothing Then
+                Throw New InvalidOperationException(
+                    "Native 가시성 상태를 확인하지 못했습니다." &
+                    vbCrLf & occurrencePath)
+            End If
+            originalStates.Add(
+                New KeyValuePair(Of String, Boolean)(
+                    "NATIVE|" & occurrencePath,
+                    nativeOccurrence.Visible))
+        End If
+        originalStates.Add(
+            New KeyValuePair(Of String, Boolean)(
+                occurrencePath,
+                occurrence.Visible))
+        If isAssembly Then
+            For Each childOccurrence As ComponentOccurrence _
+                In occurrence.SubOccurrences
+                CollectBodyVisibilityStates(
+                    childOccurrence,
+                    originalStates)
+            Next
+        End If
+    End Sub
+    Private Sub ApplyBodyVisibilityStates(
+        assemblyDefinition As AssemblyComponentDefinition,
+        originalStates As List(Of KeyValuePair(Of String, Boolean)),
+        restoreOriginal As Boolean,
+        errors As List(Of String)
+    )
+        For offset As Integer = 0 To originalStates.Count - 1
+            Dim index As Integer =
+                If(restoreOriginal,
+                   originalStates.Count - 1 - offset,
+                   offset)
+            Dim state = originalStates(index)
+            Try
+                Dim currentOccurrence As ComponentOccurrence =
+                    FindFlexibleStateOccurrence(
+                        assemblyDefinition,
+                        state.Key)
+                If currentOccurrence Is Nothing Then
+                    Throw New InvalidOperationException(
+                        "가시성 설정 대상 객체를 찾지 못했습니다.")
+                End If
+                Dim targetVisible As Boolean =
+                    If(restoreOriginal, state.Value, True)
+                If currentOccurrence.Visible <> targetVisible Then
+                    currentOccurrence.Visible = targetVisible
+                End If
+            Catch ex As Exception
+                errors.Add(
+                    state.Key & " : 가시성 변경 실패 - " & ex.Message)
+            End Try
+        Next
+    End Sub
+    Private Sub VerifyBodyVisibilityStates(
+        assemblyDefinition As AssemblyComponentDefinition,
+        originalStates As List(Of KeyValuePair(Of String, Boolean)),
+        restoreOriginal As Boolean,
+        errors As List(Of String)
+    )
+        For Each state In originalStates
+            Try
+                Dim currentOccurrence As ComponentOccurrence =
+                    FindFlexibleStateOccurrence(
+                        assemblyDefinition,
+                        state.Key)
+                Dim expectedVisible As Boolean =
+                    If(restoreOriginal, state.Value, True)
+                If currentOccurrence Is Nothing OrElse
+                   currentOccurrence.Visible <> expectedVisible Then
+                    errors.Add(
+                        state.Key &
+                        If(restoreOriginal,
+                           " : 기존 가시성 복원 실패",
+                           " : 가시성 활성화 실패"))
+                End If
+            Catch ex As Exception
+                errors.Add(
+                    state.Key & " : 가시성 확인 실패 - " & ex.Message)
+            End Try
+        Next
+    End Sub
+    Private Sub RestoreBodyFlexibleStates(
+        assemblyDocument As AssemblyDocument,
+        originalStates As List(Of KeyValuePair(Of String, Boolean)),
+        restoreErrors As List(Of String)
+    )
+        Dim assemblyDefinition As AssemblyComponentDefinition =
+            assemblyDocument.ComponentDefinition
+        For Each state In originalStates
+            Try
+                Dim currentOccurrence As ComponentOccurrence =
+                    FindFlexibleStateOccurrence(
+                        assemblyDefinition,
+                        state.Key)
+                If currentOccurrence Is Nothing Then
+                    Throw New InvalidOperationException(
+                        "복원 대상 Assembly를 찾지 못했습니다.")
+                End If
+                If currentOccurrence.Flexible <> state.Value Then
+                    currentOccurrence.Flexible = state.Value
+                End If
+                AddPerforationDiagnostic(
+                    "[FLEXIBLE RESTORE] " &
+                    state.Key &
+                    " / Flexible=" &
+                    state.Value.ToString())
+            Catch ex As Exception
+                restoreErrors.Add(
+                    state.Key & " : " & ex.Message)
+            End Try
+        Next
+        Try
+            assemblyDocument.Update2(True)
+        Catch ex As Exception
+            restoreErrors.Add(
+                "가변 복원 후 Assembly Update 실패: " &
+                ex.Message)
+        End Try
+        For Each state In originalStates
+            Try
+                Dim currentOccurrence As ComponentOccurrence =
+                    FindFlexibleStateOccurrence(
+                        assemblyDefinition,
+                        state.Key)
+                If currentOccurrence Is Nothing OrElse
+                   currentOccurrence.Flexible <> state.Value Then
+                    restoreErrors.Add(
+                        state.Key & " : 기존 가변 상태와 불일치")
+                End If
+            Catch ex As Exception
+                restoreErrors.Add(
+                    state.Key & " : 복원 검증 실패 - " &
+                    ex.Message)
+            End Try
+        Next
     End Sub
     Private Sub RestorePerforationForm()
         If Me.IsDisposed Then
@@ -1417,6 +1830,7 @@ Public Class PerforationForm
                 End Try
                 If occurrenceDocumentType <>
                    DocumentTypeEnum.kAssemblyDocumentObject Then
+#If PERFORATION_DIAGNOSTIC_BUILD Then
                     If occurrenceDocumentType =
                        DocumentTypeEnum.kPartDocumentObject AndAlso
                        IsTargetInterferencePart(topOccurrence) Then
@@ -1424,6 +1838,7 @@ Public Class PerforationForm
                             "[CANDIDATE SKIP / TOP 직접 Part] " &
                             GetOccurrencePathKey(topOccurrence))
                     End If
+#End If
                     Continue For
                 End If
                 CollectCandidatePartOccurrences(
@@ -1694,6 +2109,7 @@ Public Class PerforationForm
                 AddPerforationDiagnostic(
                     "  Source 원점 BODY: " &
                     DiagnosticPointMm(occurrenceOriginInBodyAssembly))
+#If PERFORATION_DIAGNOSTIC_BUILD Then
                 Try
                     Dim roundTripPoint As Inventor.Point =
                         occurrenceOriginInBodyAssembly.Copy()
@@ -1726,6 +2142,7 @@ Public Class PerforationForm
                     AddPerforationDiagnostic(
                         "  좌표 검산 실패: " & ex.Message)
                 End Try
+#End If
                 If Not String.IsNullOrWhiteSpace(
     currentInterferingSourcePath) Then
                     currentInterferingSourcePoints(
@@ -1787,6 +2204,7 @@ Public Class PerforationForm
                         "  SKIP: 시작 Face ReferenceKey 바인딩 실패")
                     Continue For
                 End If
+#If PERFORATION_DIAGNOSTIC_BUILD Then
                 Dim startClosestPoint As Inventor.Point =
                     GetClosestPointOnFace(
                         startFaceObject,
@@ -1794,6 +2212,7 @@ Public Class PerforationForm
                 AddPerforationDiagnostic(
                     "  시작 Face 최근접점: " &
                     DiagnosticPointMm(startClosestPoint))
+#End If
                 Dim terminationFace As FaceReferenceInfo =
     FindNextTerminationFaceReference(
         inventorApp,
@@ -1866,6 +2285,32 @@ Public Class PerforationForm
                         Exit For
                     Next
                 End If
+                Dim usedLocalThickness As Boolean = False
+                If terminationFace Is Nothing AndAlso
+                   sourceAxisInBody IsNot Nothing AndAlso
+                   representativeFace.EstimatedThicknessCm > 0.0 Then
+                    terminationFace =
+                        FindNextTerminationFaceReference(
+                            inventorApp,
+                            keyManager,
+                            startFaceObject,
+                            occurrenceOriginInBodyAssembly,
+                            keyContext,
+                            holeDiameterMm,
+                            representativeFace.EstimatedThicknessCm,
+                            True)
+                    If terminationFace IsNot Nothing Then
+                        usedLocalThickness = True
+                        AddPerforationDiagnostic(
+                            "  [LOCAL THICKNESS SUCCESS]" &
+                            " / 외곽 예상 두께=" &
+                            (representativeFace.EstimatedThicknessCm * 10.0).
+                                ToString("0.###") &
+                            " mm / 실제 국부 두께=" &
+                            (terminationFace.RayDistanceCm * 10.0).
+                                ToString("0.###") & " mm")
+                    End If
+                End If
                 If terminationFace Is Nothing Then
                     AddPerforationDiagnostic(
                         "  SKIP: 종료 Face Ray 검색 실패 - 유효한 대체 면 없음")
@@ -1923,8 +2368,11 @@ Public Class PerforationForm
                         Math.Abs(
                             terminationFace.RayDistanceCm -
                             representativeFace.EstimatedThicknessCm)
+                    Dim thicknessMismatch As Boolean =
+                        Not usedLocalThickness AndAlso
+                        thicknessDifferenceCm > 0.05
                     If Not facesParallel OrElse
-                       thicknessDifferenceCm > 0.05 Then
+                       thicknessMismatch Then
                         AddPerforationDiagnostic(
                             "  SKIP: 시작/종료 면 평행도 또는 두께 불일치" &
                             " / 평행=" & facesParallel.ToString() &
@@ -2044,6 +2492,7 @@ Public Class PerforationForm
                 pendingExistingHoleDeletions.Count.ToString() &
                 " / 이동 예약=" &
                 pendingExistingHoleUpdates.Count.ToString())
+#If PERFORATION_DIAGNOSTIC_BUILD Then
             For Each pendingDeletion As PendingManagedHolePointDeletion _
                 In pendingExistingHoleDeletions
                 AddPerforationDiagnostic(
@@ -2059,6 +2508,7 @@ Public Class PerforationForm
                     " / TO=" &
                     DiagnosticPointMm(pendingUpdate.TargetModelPoint))
             Next
+#End If
             ApplyPerforationModelChanges(
     inventorApp,
     assemblyDocument,
@@ -2369,18 +2819,10 @@ Public Class PerforationForm
             Catch
                 Continue For
             End Try
-
-            ' [PERFORATION FACE RETRY SAFETY]
-            ' 대체 Face 검색에서만 지나치게 먼 면을 제외합니다.
-            ' Inventor 내부 길이 단위는 cm이므로 20cm = 200mm입니다.
-            '
-            ' 기존 Hole 때문에 근처 Face 검색이 실패하더라도
-            ' 설비 내부의 먼 평면을 선택하여 타공하는 일을 방지합니다.
             If requireAxisIntersection AndAlso
                distanceCm > 20.0 Then
                 Continue For
             End If
-
             If requireAxisIntersection AndAlso
                sourceAxisInBody IsNot Nothing Then
                 Dim dx As Double = closestPoint.X - referencePoint.X
@@ -2646,7 +3088,8 @@ Public Class PerforationForm
         holeCenter As Inventor.Point,
         keyContext As Long,
         Optional targetHoleDiameterMm As Double = 0.0,
-        Optional expectedThicknessCm As Double = 0.0
+        Optional expectedThicknessCm As Double = 0.0,
+        Optional useLocalThickness As Boolean = False
     ) As FaceReferenceInfo
         If inventorApp Is Nothing OrElse
            keyManager Is Nothing OrElse
@@ -2737,6 +3180,18 @@ Public Class PerforationForm
                 Next
             End If
         End If
+        If useLocalThickness Then
+            Return FindLocalSolidExitFaceReference(
+                keyManager,
+                surfaceBody,
+                holeCenter,
+                normal,
+                rayStartPoints,
+                rayDirections,
+                keyContext,
+                targetHoleDiameterMm,
+                expectedThicknessCm)
+        End If
         For Each currentRayStart As Inventor.Point In rayStartPoints
             Dim nearestFaceObject As Object = Nothing
             Dim nearestDistanceCm As Double = Double.MaxValue
@@ -2824,6 +3279,189 @@ Public Class PerforationForm
                     Return terminationInfo
                 End If
             End If
+        Next
+        Return Nothing
+    End Function
+    Private Function FindLocalSolidExitFaceReference(
+        keyManager As ReferenceKeyManager,
+        surfaceBody As SurfaceBody,
+        holeCenter As Inventor.Point,
+        normal As UnitVector,
+        rayStartPoints As List(Of Inventor.Point),
+        rayDirections As UnitVector(),
+        keyContext As Long,
+        targetHoleDiameterMm As Double,
+        expectedThicknessCm As Double
+    ) As FaceReferenceInfo
+        If surfaceBody Is Nothing OrElse
+           holeCenter Is Nothing OrElse
+           normal Is Nothing OrElse
+           rayStartPoints Is Nothing OrElse
+           rayDirections Is Nothing OrElse
+           targetHoleDiameterMm <= 0.0 OrElse
+           expectedThicknessCm <= 0.0 Then
+            Return Nothing
+        End If
+        Try
+            If Not surfaceBody.IsSolid Then Return Nothing
+        Catch
+            Return Nothing
+        End Try
+        Dim targetRadiusCm As Double =
+            targetHoleDiameterMm / 20.0
+        For Each rayStart As Inventor.Point In rayStartPoints
+            If rayStart Is Nothing Then Continue For
+            Dim dx As Double = rayStart.X - holeCenter.X
+            Dim dy As Double = rayStart.Y - holeCenter.Y
+            Dim dz As Double = rayStart.Z - holeCenter.Z
+            Dim normalDistance As Double =
+                dx * normal.X +
+                dy * normal.Y +
+                dz * normal.Z
+            dx -= normalDistance * normal.X
+            dy -= normalDistance * normal.Y
+            dz -= normalDistance * normal.Z
+            Dim radialDistanceCm As Double =
+                Math.Sqrt(dx * dx + dy * dy + dz * dz)
+            If radialDistanceCm >= targetRadiusCm Then
+                Continue For
+            End If
+            For Each rayDirection As UnitVector In rayDirections
+                Try
+                    Dim foundEntities As ObjectsEnumerator = Nothing
+                    Dim locationPoints As ObjectsEnumerator = Nothing
+                    surfaceBody.FindUsingRay(
+                        rayStart,
+                        rayDirection,
+                        NEXT_FACE_RAY_RADIUS_CM,
+                        foundEntities,
+                        locationPoints,
+                        False)
+                    If foundEntities Is Nothing OrElse
+                       locationPoints Is Nothing Then
+                        Continue For
+                    End If
+                    Dim firstHitObject As Object = Nothing
+                    Dim firstHitDistanceCm As Double = Double.MaxValue
+                    Dim resultCount As Integer =
+                        Math.Min(
+                            foundEntities.Count,
+                            locationPoints.Count)
+                    For resultIndex As Integer = 1 To resultCount
+                        Dim hitPoint As Inventor.Point =
+                            TryCast(
+                                locationPoints.Item(resultIndex),
+                                Inventor.Point)
+                        If hitPoint Is Nothing Then Continue For
+                        Dim distanceCm As Double =
+                            (hitPoint.X - rayStart.X) * rayDirection.X +
+                            (hitPoint.Y - rayStart.Y) * rayDirection.Y +
+                            (hitPoint.Z - rayStart.Z) * rayDirection.Z
+                        If distanceCm <= NEXT_FACE_IGNORE_DISTANCE_CM Then
+                            Continue For
+                        End If
+                        If distanceCm < firstHitDistanceCm Then
+                            firstHitDistanceCm = distanceCm
+                            firstHitObject =
+                                foundEntities.Item(resultIndex)
+                        End If
+                    Next
+                    If firstHitObject Is Nothing Then
+                        Continue For
+                    End If
+                    If Not IsPlanarFaceObject(firstHitObject) Then
+                        Continue For
+                    End If
+                    If firstHitDistanceCm >=
+                       expectedThicknessCm - 0.05 Then
+                        Continue For
+                    End If
+                    Dim endPlane As Inventor.Plane = Nothing
+                    If TypeOf firstHitObject Is FaceProxy Then
+                        endPlane =
+                            TryCast(
+                                DirectCast(
+                                    firstHitObject,
+                                    FaceProxy).Geometry,
+                                Inventor.Plane)
+                    ElseIf TypeOf firstHitObject Is Face Then
+                        endPlane =
+                            TryCast(
+                                DirectCast(
+                                    firstHitObject,
+                                    Face).Geometry,
+                                Inventor.Plane)
+                    End If
+                    If endPlane Is Nothing OrElse
+                       Math.Abs(
+                           normal.DotProduct(
+                               endPlane.Normal)) < 0.999 Then
+                        Continue For
+                    End If
+                    Dim stepCm As Double =
+                        Math.Min(
+                            0.005,
+                            firstHitDistanceCm / 4.0)
+                    Dim sampleDistances As Double() = {
+                        stepCm,
+                        firstHitDistanceCm / 2.0,
+                        firstHitDistanceCm - stepCm
+                    }
+                    Dim allSamplesInside As Boolean = True
+                    For Each sampleDistance As Double In sampleDistances
+                        Dim samplePoint As Double() = {
+                            rayStart.X +
+                                rayDirection.X * sampleDistance,
+                            rayStart.Y +
+                                rayDirection.Y * sampleDistance,
+                            rayStart.Z +
+                                rayDirection.Z * sampleDistance
+                        }
+                        If surfaceBody.IsPointInside(
+                            samplePoint,
+                            False) <>
+                            ContainmentEnum.kInsideContainment Then
+                            allSamplesInside = False
+                            Exit For
+                        End If
+                    Next
+                    If Not allSamplesInside Then
+                        Continue For
+                    End If
+                    Dim outsideDistanceCm As Double =
+                        firstHitDistanceCm + stepCm
+                    Dim outsidePoint As Double() = {
+                        rayStart.X +
+                            rayDirection.X * outsideDistanceCm,
+                        rayStart.Y +
+                            rayDirection.Y * outsideDistanceCm,
+                        rayStart.Z +
+                            rayDirection.Z * outsideDistanceCm
+                    }
+                    If surfaceBody.IsPointInside(
+                        outsidePoint,
+                        False) <>
+                        ContainmentEnum.kOutsideContainment Then
+                        Continue For
+                    End If
+                    Dim terminationInfo As FaceReferenceInfo =
+                        CreateFaceReferenceInfo(
+                            keyManager,
+                            firstHitObject,
+                            keyContext,
+                            "TERMINATION_FACE")
+                    If terminationInfo Is Nothing Then
+                        Continue For
+                    End If
+                    terminationInfo.RayDistanceCm =
+                        firstHitDistanceCm
+                    Return terminationInfo
+                Catch ex As Exception
+                    AddPerforationDiagnostic(
+                        "  [LOCAL THICKNESS ERROR] " &
+                        ex.Message)
+                End Try
+            Next
         Next
         Return Nothing
     End Function
@@ -3300,6 +3938,7 @@ In group.CenterLinks
         centerLink)
                 preparedSketchPoints.Add(
         sketchPoint)
+#If PERFORATION_DIAGNOSTIC_BUILD Then
                 Try
                     Dim actualModelPoint As Inventor.Point =
                         sketch.SketchToModelSpace(
@@ -3326,6 +3965,7 @@ In group.CenterLinks
                         "[SKETCH] 실제 좌표 확인 실패: " &
                         ex.Message)
                 End Try
+#End If
             Next
             If holeCenters.Count = 0 Then
                 Throw New InvalidOperationException(
@@ -3502,40 +4142,37 @@ In group.CenterLinks
             End If
         End If
         Dim holeDiameterCm As Double =
-        group.HoleDiameterMm / 10.0
+            group.HoleDiameterMm / 10.0
         Dim holeFeature As HoleFeature = Nothing
         Try
             holeFeature =
-            holeFeatures.AddDrilledByToFaceExtent(
-                placementDefinition,
-                holeDiameterCm,
-                terminationFaceObject,
-                True)
+                holeFeatures.AddDrilledByToFaceExtent(
+                    placementDefinition,
+                    holeDiameterCm,
+                    terminationFaceObject,
+                    True)
+            If holeFeature Is Nothing Then
+                Throw New InvalidOperationException(
+                    "Hole Feature가 생성되지 않았습니다.")
+            End If
         Catch ex As Exception
             errorMessage =
-            "다음 종료 면까지 Hole 생성 실패: " &
-            ex.Message
-            Dim cleanupError As String =
-            String.Empty
-            If Not TryDeleteFailedHoleAndSketch(
-            Nothing,
-            group.PreparedSketch,
-            cleanupError) Then
-                Throw New InvalidOperationException(
-                "실패한 Sketch를 정리하지 못했습니다." &
+                "다음 종료 면까지 Hole 생성 실패" &
                 vbCrLf &
-                cleanupError,
-                ex)
-            End If
-            group.PreparedSketch = Nothing
-            group.PreparedHoleCenters = Nothing
+                "타공 그룹: " & GetHoleGroupDisplayName(group) &
+                vbCrLf &
+                "대상 BODY: " & group.BodyOccurrenceKey &
+                vbCrLf &
+                "Hole 지름: " &
+                group.HoleDiameterMm.ToString("0.###") & " mm" &
+                vbCrLf &
+                "종료 면 거리: " &
+                (group.TerminationRayDistanceCm * 10.0).
+                    ToString("0.###") & " mm" &
+                vbCrLf &
+                ex.Message
             Return Nothing
         End Try
-        If holeFeature Is Nothing Then
-            errorMessage =
-            "다음 종료 면까지 Hole Feature가 생성되지 않았습니다."
-            Return Nothing
-        End If
         If EnsureOnlyTargetHoleParticipants(
         holeFeature,
         group.TargetOccurrences) Then
@@ -4784,49 +5421,33 @@ In group.CenterLinks
                 "기존 Hole 지름과 현재 HOLE SIZE가 다릅니다."
                 Continue For
             End If
-
-            ' [PERFORATION RE-RUN FIX]
-            ' 기존 Hole로 인해 Face 형상이 달라져도,
-            ' 동일 Source / 동일 지름 / 동일 BODY Part / 동일 Sketch 중심이면
-            ' 기존 Hole을 재사용합니다.
-            '
-            ' 기존 Hole의 시작 면은 실제 타공 때문에 경계가 변경될 수 있으므로
-            ' 위치가 동일할 때에는 새 Face 검색 결과보다 기존 연결정보를 우선합니다.
             Dim stableTarget2d As Point2d = Nothing
             Dim stableCurrent2d As Point2d = Nothing
-
             If candidate.HoleFeature IsNot Nothing AndAlso
                candidate.Sketch IsNot Nothing AndAlso
                candidate.SketchPoint IsNot Nothing AndAlso
                HoleFeatureContainsParticipant(
                    candidate.HoleFeature,
                    group.BodyOccurrenceKey) Then
-
                 Try
                     stableTarget2d =
                         candidate.Sketch.ModelToSketchSpace(
                             centerLink.ModelPoint)
-
                     stableCurrent2d =
                         candidate.SketchPoint.Geometry
                 Catch
                     stableTarget2d = Nothing
                     stableCurrent2d = Nothing
                 End Try
-
                 If stableTarget2d IsNot Nothing AndAlso
                    stableCurrent2d IsNot Nothing Then
-
                     Dim stableDistanceCm As Double =
                         GetPoint2dDistance(
                             stableCurrent2d,
                             stableTarget2d)
-
                     If stableDistanceCm <=
                        DUPLICATE_HOLE_POINT_TOLERANCE_CM Then
-
                         matchedPoint = candidate
-
                         AddPerforationDiagnostic(
                             "[SYNC EXISTING STABLE] " &
                             centerLink.SourceOccurrencePath &
@@ -4837,14 +5458,10 @@ In group.CenterLinks
                                 "0.###",
                                 Globalization.CultureInfo.InvariantCulture) &
                             "mm / 기존 Hole 유지")
-
                         Return True
                     End If
                 End If
             End If
-
-            ' 실제 Sketch 위치가 다르면 기존 Face 비교를 계속 수행합니다.
-            ' 정상적인 위치 이동 및 HOLE SIZE 변경 흐름을 보호합니다.
             Dim sameStartFace As Boolean =
             StoredFaceMatchesCurrentFace(
                 bodyKeyManager,
@@ -5554,16 +6171,22 @@ In group.CenterLinks
             If transaction IsNot Nothing Then
                 Try
                     transaction.Abort()
-                Catch
+                Catch rollbackEx As Exception
+                    Throw New InvalidOperationException(
+                        "자동 타공 작업을 롤백하지 못했습니다." &
+                        vbCrLf &
+                        "문서를 저장하지 마세요." &
+                        vbCrLf &
+                        rollbackEx.Message,
+                        ex)
                 End Try
-                transaction =
-                Nothing
+                transaction = Nothing
             End If
             Throw New InvalidOperationException(
-            "Hole 이동·삭제·생성 작업 중 오류가 발생했습니다." &
-            vbCrLf &
-            ex.Message,
-            ex)
+                "Hole 이동·삭제·생성 작업 중 오류가 발생했습니다." &
+                vbCrLf &
+                ex.Message,
+                ex)
         Finally
             inventorApp.ScreenUpdating =
             oldScreenUpdating
@@ -5831,12 +6454,14 @@ In group.CenterLinks
             End If
             If Not IsTargetInterferencePart(
                 occurrence) Then
+#If PERFORATION_DIAGNOSTIC_BUILD Then
                 m_diagnosticFilteredCount += 1
                 If m_diagnosticFilteredCount <= 50 Then
                     AddPerforationDiagnostic(
                         "[FILTER SKIP] " & occurrenceKey &
                         " / File=" & GetOccurrenceFileName(occurrence))
                 End If
+#End If
                 Return
             End If
             If Not CouldOverlapBodyRange(
